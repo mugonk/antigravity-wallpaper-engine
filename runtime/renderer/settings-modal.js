@@ -34,7 +34,7 @@
   }
 
   function createSettingsModal(store, wallpaperLayer, rootContainer, helpers) {
-    const { showToast, openDrawerToLibrary } = helpers;
+    const { showToast, openDrawerToLibrary, openMonitor } = helpers;
 
     const backdrop = document.createElement('div');
     backdrop.id = 'agy-we-modal-backdrop';
@@ -523,12 +523,43 @@
 
     function renderExtensionsPage(s) {
       const t = store.getTelemetry();
+      const dash = store.getMonitorDashboard();
+      const allBucket = dash && dash.totals && dash.totals.all ? dash.totals.all : null;
+      const monSessions = dash ? (dash.scannedConversations || 0) : 0;
+      const monTokens = allBucket ? allBucket.tokens : 0;
+      const monUsd = allBucket ? allBucket.costUsd : 0;
+      const fmtQuickTok = (n) => {
+        const v = Number(n) || 0;
+        if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+        if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
+        return String(Math.round(v));
+      };
       const mem = performance && performance.memory
         ? `${Math.round(performance.memory.usedJSHeapSize / 1048576)} MB`
         : '-';
 
       return `
         <div class="agy-we-sec-hdr"><span>扩展模块</span></div>
+
+        <div class="agy-we-ext-card">
+          <div class="agy-we-ext-card-hdr">
+            <span class="agy-we-ext-card-title">Token 与美元监控台</span>
+            <div style="display:flex;align-items:center;gap:6px">
+              ${s.monitorEnabled !== false ? `<button type="button" class="agy-we-btn primary" data-mact="open-monitor">打开监控台</button>` : ''}
+              <button type="button" class="agy-we-icon-btn" data-mact="reset-monitor" title="重置监控台设置">↺</button>
+            </div>
+          </div>
+          <div class="agy-we-hint">纯本地只读解析 Antigravity 会话 SQLite，冰透液态玻璃风格展示总览、14 天趋势、20 周热力图、工具/命令/技能排行与全会话检索（快捷键 Ctrl+Alt+M）</div>
+          ${switchRow('启用左侧栏「监控台」与全屏面板', 'monitorEnabled', s.monitorEnabled !== false)}
+          ${s.monitorEnabled !== false ? `
+            ${switchRow('左侧栏按钮显示累计美元徽章', 'monitorNavBadge', s.monitorNavBadge !== false)}
+            <div class="agy-we-perf-grid">
+              <div class="agy-we-perf-cell"><div class="agy-we-perf-cell-k">本地会话</div><div class="agy-we-perf-cell-v">${monSessions}</div></div>
+              <div class="agy-we-perf-cell"><div class="agy-we-perf-cell-k">累计 Token</div><div class="agy-we-perf-cell-v">${fmtQuickTok(monTokens)}</div></div>
+              <div class="agy-we-perf-cell"><div class="agy-we-perf-cell-k">等效美元</div><div class="agy-we-perf-cell-v">$${Number(monUsd || 0).toFixed(2)}</div></div>
+            </div>
+          ` : ''}
+        </div>
 
         <div class="agy-we-ext-card">
           <div class="agy-we-ext-card-hdr">
@@ -585,9 +616,51 @@
     }
 
     function renderAboutPage() {
+      const s = store.getSettings();
+      const upd = store.getUpdateState();
+      const repoUrl = `https://github.com/${upd.repo || 'mugonk/antigravity-wallpaper-engine'}`;
       const upstreamRepoUrl = 'https://github.com/elysia395/dsh-wallpaper-engine';
       const upstreamAuthorUrl = 'https://github.com/elysia395';
+
+      const statusTextMap = {
+        idle: '尚未检测',
+        checking: '正在连接 GitHub 检测...',
+        available: `发现新版本 v${upd.latestVersion}`,
+        'up-to-date': '已是最新版本',
+        updating: '正在下载并热更新...',
+        updated: `已更新至 v${upd.currentVersion}，正在热重载...`,
+        error: upd.error || '检查更新失败',
+      };
+      const statusText = statusTextMap[upd.status] || '就绪';
+      const checkedStr = upd.checkedAt ? new Date(upd.checkedAt).toLocaleTimeString() : '—';
+      const sizeStr = upd.assetSize > 0 ? ` · ${(upd.assetSize / 1048576).toFixed(2)} MB` : '';
+      const busy = upd.status === 'checking' || upd.status === 'updating';
+
       return `
+        <div class="agy-we-ext-card">
+          <div class="agy-we-ext-card-hdr">
+            <span class="agy-we-ext-card-title">版本与 GitHub 在线热更新</span>
+            <span class="agy-we-pill-val">v${escHtml(upd.currentVersion || '1.1.0')}</span>
+          </div>
+          <div class="agy-we-hint">自动检测 GitHub Releases 新版本，支持 SHA-256 校验、原子覆盖、自动回滚与免重启热重载（完整保留用户配置与自定义壁纸）。</div>
+          ${switchRow('启动时自动检测新版本', 'autoCheckUpdate', s.autoCheckUpdate !== false)}
+          <div class="agy-we-path-box">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px">
+              <span>检测状态：<b style="color:${upd.hasUpdate ? 'var(--agy-we-accent,#75e6f5)' : upd.status === 'error' ? '#fca5a5' : 'var(--we-ui-ink)'}">${escHtml(statusText)}</b></span>
+              <span style="font-size:11px;color:var(--we-ui-ink-muted);font-family:ui-monospace,Consolas,monospace">上次检测 ${escHtml(checkedStr)}</span>
+            </div>
+            ${upd.hasUpdate && upd.assetName ? `<div class="agy-we-hint">发布包：${escHtml(upd.assetName)}${sizeStr}${upd.assetSha256 ? ' · SHA-256 已启用' : ''}</div>` : ''}
+            ${upd.hasUpdate && upd.releaseNotes ? `<div class="agy-we-log" style="max-height:110px;margin-top:4px">${escHtml(upd.releaseNotes)}</div>` : ''}
+          </div>
+          <div class="agy-we-chip-row" style="justify-content:space-between;align-items:center">
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="agy-we-btn" data-mact="check-update" ${busy ? 'disabled' : ''}>${upd.status === 'checking' ? '检测中...' : '↻ 检查更新'}</button>
+              ${upd.hasUpdate ? `<button type="button" class="agy-we-btn primary" data-mact="install-update" ${busy ? 'disabled' : ''}>${upd.status === 'updating' ? '正在热更新...' : `⬆ 一键热更新至 v${escHtml(upd.latestVersion)}`}</button>` : ''}
+            </div>
+            <a class="agy-we-about-link" style="font-size:11.5px" href="${escHtml(upd.releaseUrl || `${repoUrl}/releases`)}" target="_blank" rel="noopener noreferrer">GitHub Releases ↗</a>
+          </div>
+        </div>
+
         <div class="agy-we-sec">
           <div class="agy-we-sec-hdr"><span>Antigravity 壁纸引擎 & 液态玻璃</span></div>
           <div style="font-size:12.5px;line-height:1.9;color:var(--we-ui-ink-muted)">
@@ -595,7 +668,7 @@
             <div>• <b style="color:var(--we-ui-ink)">零 Token 开销</b>：不暴露 MCP 工具，完全在本地 Electron 进程与 loopback 媒体服务中运行。</div>
             <div>• <b style="color:var(--we-ui-ink)">安全共存</b>：与 <code style="font-family:monospace">antigravity-zh-cn</code> 简体中文汉化插件完全隔离互不干扰。</div>
             <div>• <b style="color:var(--we-ui-ink)">纯本地壁纸</b>：仅读取并播放本地磁盘已下载的 Wallpaper Engine 壁纸与本地文件。</div>
-            <div>• <b style="color:var(--we-ui-ink)">快捷键</b>：按 <b>Ctrl+Alt+W</b> 随时呼出/收起右侧壁纸抽屉；按 <b>Esc</b> 关闭当前弹窗。</div>
+            <div>• <b style="color:var(--we-ui-ink)">快捷键</b>：按 <b>Ctrl+Alt+W</b> 呼出/收起右侧壁纸抽屉；按 <b>Ctrl+Alt+M</b> 打开/关闭算力监控台；按 <b>Esc</b> 关闭当前弹窗。</div>
           </div>
         </div>
         <div class="agy-we-sec">
@@ -603,6 +676,10 @@
           <div class="agy-we-about-card">
             <div>
               本插件移植并适配自 <b style="color:var(--we-ui-ink)">DeepSeek（DeepSeek Harness / DSH）</b> 的 Wallpaper Engine 壁纸与液态玻璃插件 <code style="font-family:monospace">dsh-wallpaper-engine</code>（<code style="font-family:monospace">dsh-plugin-wallpaper-engine</code>），在此向原作者及上游开源社区致以诚挚感谢。
+            </div>
+            <div class="agy-we-about-kv">
+              <span class="agy-we-about-k">本仓库</span>
+              <a class="agy-we-about-link" href="${escHtml(repoUrl)}" target="_blank" rel="noopener noreferrer">${escHtml(repoUrl)}</a>
             </div>
             <div class="agy-we-about-kv">
               <span class="agy-we-about-k">原作者</span>
@@ -618,6 +695,10 @@
             <div class="agy-we-about-kv">
               <span class="agy-we-about-k">开源协议</span>
               <span>MIT License · Copyright (c) 2026 elysia395</span>
+            </div>
+            <div class="agy-we-about-kv">
+              <span class="agy-we-about-k">监控台参考</span>
+              <a class="agy-we-about-link" href="https://github.com/hongyanmo/agy-beautify" target="_blank" rel="noopener noreferrer">hongyanmo/agy-beautify (MIT)</a>
             </div>
           </div>
         </div>
@@ -879,6 +960,24 @@
       } else if (act === 'reset-perf') {
         store.updateSettings({ perfEnabled: false, perfFloat: false }, true);
         showToast('已重置性能监控');
+      } else if (act === 'open-monitor') {
+        setOpen(false);
+        if (typeof openMonitor === 'function') openMonitor();
+      } else if (act === 'reset-monitor') {
+        store.updateSettings({ monitorEnabled: true, monitorNavBadge: true }, true);
+        showToast('已重置监控台设置');
+      } else if (act === 'check-update') {
+        showToast('正在连接 GitHub 检测最新版本...');
+        store.checkUpdate(true).then((u) => {
+          if (u.status === 'error') showToast(`检查更新失败：${u.error}`);
+          else if (u.hasUpdate) showToast(`发现新版本 v${u.latestVersion}，可一键热更新`);
+          else showToast(`当前已是最新版本 v${u.currentVersion}`);
+        });
+      } else if (act === 'install-update') {
+        showToast('正在下载更新包并校验完整性...');
+        store.installUpdate().then((res) => {
+          showToast(res && res.message ? res.message : '更新完成');
+        });
       } else if (act === 'copy-upstream-url') {
         const url = 'https://github.com/elysia395/dsh-wallpaper-engine';
         const fallbackCopy = () => {
@@ -933,6 +1032,9 @@
         if (activeTab === 'system') {
           store.loadDiagLog().then((d) => { diagLines = (d && d.lines) || []; render(); }).catch(() => {});
         }
+        if (activeTab === 'extensions' && !store.getMonitorDashboard()) {
+          store.loadMonitorDashboard(false).catch(() => {});
+        }
         render();
       }
     }
@@ -949,6 +1051,9 @@
         }
         if (activeTab === 'system') {
           store.loadDiagLog().then((d) => { diagLines = (d && d.lines) || []; render(); }).catch(() => {});
+        }
+        if (activeTab === 'extensions' && !store.getMonitorDashboard()) {
+          store.loadMonitorDashboard(false).catch(() => {});
         }
         render();
       });

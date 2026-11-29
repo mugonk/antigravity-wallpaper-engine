@@ -143,6 +143,13 @@ export const DEFAULT_SETTINGS = Object.freeze({
   perfFloatX: -1,
   perfFloatY: -1,
 
+  // Extensions: Token & USD Usage Monitor
+  monitorEnabled: true,
+  monitorNavBadge: true,
+
+  // Updates: Built-in GitHub Release Hot-Updater
+  autoCheckUpdate: true,
+
   // Library Filters & User Lists
   typeFilter: ['scene', 'web', 'video', 'image'],
   contentRatingFilter: ['everyone', 'pg13', 'mature', 'unrated'],
@@ -199,7 +206,7 @@ export function sanitizeSettings(raw, base = DEFAULT_SETTINGS) {
     'rotationEnabled', 'glassEnabled', 'leftSidebarGlass', 'rightSidebarGlass', 'headerGlass',
     'composerGlass', 'chatCardGlass', 'modalGlass', 'themeFollow', 'ropeShown',
     'fxEnabled', 'fxClick', 'fxTrail', 'parallaxEnabled', 'parallaxRope', 'parallaxUi',
-    'fontCustom', 'perfEnabled', 'perfFloat',
+    'fontCustom', 'perfEnabled', 'perfFloat', 'monitorEnabled', 'monitorNavBadge', 'autoCheckUpdate',
   ];
   for (const k of boolKeys) {
     if (typeof src[k] === 'boolean') out[k] = src[k];

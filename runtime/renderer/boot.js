@@ -38,48 +38,74 @@
     const wallpaperLayer = NS.createWallpaperLayer(store);
     const glassEngine = NS.createGlassEngine(store);
     const fxParallax = NS.createFxParallax(store);
-    const uiPanel = NS.createUiPanel(store, wallpaperLayer);
+    let uiPanel = null;
+    const monitorView = typeof NS.createMonitorView === 'function'
+      ? NS.createMonitorView(store, {
+          onBeforeOpen: () => {
+            if (uiPanel) uiPanel.setOpen(false);
+          },
+        })
+      : null;
+    uiPanel = NS.createUiPanel(store, wallpaperLayer, {
+      openMonitor: () => monitorView && monitorView.open(),
+      toggleMonitor: () => monitorView && monitorView.toggle(),
+    });
 
     // Self-heal guard: if React or a route change ever removes our nodes from body, re-attach them
     const keepAliveObs = new MutationObserver(() => {
       if (!document.body) return;
       try { wallpaperLayer.ensureMounted && wallpaperLayer.ensureMounted(); } catch {}
       try { uiPanel.ensureMounted && uiPanel.ensureMounted(); } catch {}
+      try { monitorView && monitorView.ensureMounted && monitorView.ensureMounted(); } catch {}
     });
     if (document.body) {
       keepAliveObs.observe(document.body, { childList: true });
     }
 
     // Initial async hydration
+    let updatePollTimer = null;
     Promise.all([
       store.loadSettings().catch(() => null),
       store.loadInventory(false).catch(() => null),
       store.loadPresets().catch(() => null),
+      store.loadUpdateStatus().catch(() => null),
     ]).then(() => {
       const s = store.getSettings();
       if (s.fontCustom) {
         store.loadSystemFonts(false).catch(() => {});
       }
       store.emit('all');
+      if (s.autoCheckUpdate !== false) {
+        updatePollTimer = setTimeout(() => {
+          updatePollTimer = null;
+          store.loadUpdateStatus().catch(() => {});
+        }, 12_000);
+      }
     });
 
     const api = {
-      version: cfg.version || '1.0.2',
+      version: cfg.version || '1.1.0',
       buildStamp: cfg.buildStamp || '',
       apiBase: cfg.apiBase,
       store,
       togglePanel: () => uiPanel.toggle(),
       openPanel: () => uiPanel.setOpen(true),
       closePanel: () => uiPanel.setOpen(false),
+      toggleMonitor: () => monitorView && monitorView.toggle(),
+      openMonitor: () => monitorView && monitorView.open(),
+      closeMonitor: () => monitorView && monitorView.close(),
       nextWallpaper: () => wallpaperLayer.pickNextWallpaper(),
       onNavigate: () => {
         try { wallpaperLayer.ensureMounted && wallpaperLayer.ensureMounted(); } catch {}
         try { uiPanel.ensureMounted && uiPanel.ensureMounted(); } catch {}
+        try { monitorView && monitorView.ensureMounted && monitorView.ensureMounted(); } catch {}
         try { glassEngine.rescanDom(); } catch {}
       },
       reload: () => Promise.all([store.loadSettings(), store.loadInventory(true), store.loadPresets()]),
       destroy() {
+        if (updatePollTimer) { clearTimeout(updatePollTimer); updatePollTimer = null; }
         try { keepAliveObs.disconnect(); } catch {}
+        try { monitorView && monitorView.destroy(); } catch {}
         try { uiPanel.destroy(); } catch {}
         try { fxParallax.destroy(); } catch {}
         try { glassEngine.destroy(); } catch {}

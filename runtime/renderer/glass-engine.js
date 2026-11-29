@@ -104,7 +104,7 @@
 
   function isOwnElement(el) {
     if (!el || !el.closest) return false;
-    return Boolean(el.closest('#agy-we-bg-layer, #agy-we-focus-veil, #agy-we-fx-canvas, #agy-we-ui-root, #agy-we-perf-float, #agy-zh-toggle-root'));
+    return Boolean(el.closest('#agy-we-bg-layer, #agy-we-focus-veil, #agy-we-fx-canvas, #agy-we-ui-root, #agy-we-perf-float, #agy-we-monitor-overlay, #agy-we-monitor-nav, #agy-zh-toggle-root'));
   }
 
   function setAttr(el, name, val) {

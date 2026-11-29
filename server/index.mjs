@@ -27,6 +27,8 @@ import {
 } from './settings.mjs';
 import { deleteUserPreset, listPresets, saveUserPreset } from './presets.mjs';
 import { getSystemFonts } from './system-fonts.mjs';
+import { createTelemetryEngine } from './telemetry.mjs';
+import { createPluginUpdater } from './updater.mjs';
 import {
   listUploads,
   removeUpload,
@@ -148,6 +150,14 @@ export function createWallpaperServer(options = {}) {
   };
 
   const steamKit = createSteamDiscoveryKit({ WE_APPID, pathExistsP });
+  const telemetryEngine = createTelemetryEngine();
+  const updater = createPluginUpdater({
+    pluginDir: options.pluginRoot || PLUGIN_ROOT,
+    ...(options.updaterHooks || {}),
+    onUpdated: (applied) => {
+      appendDiagLine('updater', { event: 'updated', version: applied.version, hookChanged: applied.hookChanged });
+    },
+  });
   const scanKit = createWallpaperScanKit({
     WE_APPID,
     pathExistsP,
@@ -707,6 +717,74 @@ export function createWallpaperServer(options = {}) {
     },
   });
 
+  // 6c. Local Read-Only Telemetry & Usage Monitor (Token / USD / Tools / Sessions)
+  router.register({
+    kind: 'exact',
+    method: 'GET',
+    path: `${BASE}/telemetry/dashboard`,
+    handler: async (req, res) => {
+      const u = new URL(req.url || '/', 'http://127.0.0.1');
+      const force = u.searchParams.get('refresh') === '1';
+      const dashboard = telemetryEngine.getUsageDashboard({ force });
+      const quotas = await telemetryEngine.fetchQuota().catch(() => []);
+      sendJson(res, 200, { ...dashboard, quotas });
+    },
+  });
+
+  router.register({
+    kind: 'exact',
+    method: 'GET',
+    path: `${BASE}/telemetry/conversation`,
+    handler: (req, res) => {
+      const u = new URL(req.url || '/', 'http://127.0.0.1');
+      const id = u.searchParams.get('id') || '';
+      const metrics = telemetryEngine.getConversationMetrics(id);
+      sendJson(res, 200, { ok: true, metrics });
+    },
+  });
+
+  router.register({
+    kind: 'exact',
+    method: 'GET',
+    path: `${BASE}/telemetry/quotas`,
+    handler: async (_req, res) => {
+      const quotas = await telemetryEngine.fetchQuota().catch(() => []);
+      sendJson(res, 200, { ok: true, quotas });
+    },
+  });
+
+  // 6d. Built-in GitHub Release Hot-Updater
+  router.register({
+    kind: 'exact',
+    method: 'GET',
+    path: `${BASE}/update/status`,
+    handler: (_req, res) => {
+      sendJson(res, 200, { ok: true, update: updater.getState() });
+    },
+  });
+
+  router.register({
+    kind: 'exact',
+    method: 'POST',
+    path: `${BASE}/update/check`,
+    handler: async (req, res) => {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const force = body?.force !== false;
+      const update = await updater.checkForUpdate({ force });
+      sendJson(res, 200, { ok: update.status !== 'error', update });
+    },
+  });
+
+  router.register({
+    kind: 'exact',
+    method: 'POST',
+    path: `${BASE}/update/install`,
+    handler: async (_req, res) => {
+      const result = await updater.installUpdate();
+      sendJson(res, result.ok ? 200 : 500, result);
+    },
+  });
+
   // 7. Wallpaper User Properties
   router.register({
     kind: 'prefix',
@@ -963,6 +1041,8 @@ export function createWallpaperServer(options = {}) {
     router.dispatch(req, res);
   });
 
+  let autoUpdateTimer = null;
+
   function listen(port = 0, host = '127.0.0.1') {
     return new Promise((resolvePromise, rejectPromise) => {
       server.once('error', rejectPromise);
@@ -971,6 +1051,15 @@ export function createWallpaperServer(options = {}) {
         const addr = server.address();
         boundPort = typeof addr === 'object' && addr ? addr.port : Number(port) || 0;
         appendDiagLine('boot', { port: boundPort, host });
+        if (!options.disableAutoUpdateCheck && !process.env.AGY_WE_DISABLE_AUTO_UPDATE) {
+          autoUpdateTimer = setTimeout(() => {
+            autoUpdateTimer = null;
+            if (readSettings().autoCheckUpdate !== false) {
+              updater.checkForUpdate({ force: false }).catch(() => {});
+            }
+          }, 8000);
+          if (typeof autoUpdateTimer.unref === 'function') autoUpdateTimer.unref();
+        }
         resolvePromise({
           server,
           port: boundPort,
@@ -983,6 +1072,10 @@ export function createWallpaperServer(options = {}) {
   }
 
   function close() {
+    if (autoUpdateTimer) {
+      clearTimeout(autoUpdateTimer);
+      autoUpdateTimer = null;
+    }
     for (const s of activeStreams) {
       try { s.destroy(); } catch {}
     }

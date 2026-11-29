@@ -18,6 +18,7 @@ const PARTS = [
   'glass-engine.js',
   'fx-parallax.js',
   'ui-styles.js',
+  'monitor-view.js',
   'settings-modal.js',
   'ui-panel.js',
   'boot.js',

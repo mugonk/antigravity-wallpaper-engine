@@ -98,6 +98,9 @@
     perfFloat: false,
     perfFloatX: -1,
     perfFloatY: -1,
+    monitorEnabled: true,
+    monitorNavBadge: true,
+    autoCheckUpdate: true,
     typeFilter: ['scene', 'web', 'video', 'image'],
     contentRatingFilter: ['everyone', 'pg13', 'mature', 'unrated'],
     orientationFilter: 'all',
@@ -126,6 +129,24 @@
     };
     let presets = [];
     let systemFonts = { families: [], builtin: [], builtinMono: [], source: 'idle', approximate: false };
+    let monitorDashboard = null;
+    let monitorInflight = null;
+    let updateState = {
+      status: 'idle',
+      repo: 'mugonk/antigravity-wallpaper-engine',
+      currentVersion: (config && config.version) || '1.1.0',
+      latestVersion: '',
+      hasUpdate: false,
+      releaseTitle: '',
+      releaseNotes: '',
+      releaseUrl: 'https://github.com/mugonk/antigravity-wallpaper-engine/releases',
+      assetName: '',
+      assetSize: 0,
+      publishedAt: '',
+      checkedAt: 0,
+      hookChanged: false,
+      error: '',
+    };
     let runtimeTelemetry = {
       wallpaperFps: 0,
       uiFps: 0,
@@ -314,6 +335,73 @@
       return apiFetch('/wallpaper-engine/diag-log');
     }
 
+    async function loadMonitorDashboard(force = false) {
+      if (!force && monitorInflight) return monitorInflight;
+      monitorInflight = apiFetch(`/wallpaper-engine/telemetry/dashboard${force ? '?refresh=1' : ''}`)
+        .then((data) => {
+          if (data && typeof data === 'object') {
+            monitorDashboard = data;
+            emit('monitor');
+          }
+          return monitorDashboard;
+        })
+        .finally(() => {
+          monitorInflight = null;
+        });
+      return monitorInflight;
+    }
+
+    async function loadUpdateStatus() {
+      const data = await apiFetch('/wallpaper-engine/update/status');
+      if (data && data.update) {
+        updateState = { ...updateState, ...data.update };
+        emit('update');
+      }
+      return updateState;
+    }
+
+    async function checkUpdate(force = true) {
+      updateState = { ...updateState, status: 'checking', error: '' };
+      emit('update');
+      try {
+        const data = await apiFetch('/wallpaper-engine/update/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ force }),
+        });
+        if (data && data.update) {
+          updateState = { ...updateState, ...data.update };
+        }
+        emit('update');
+        return updateState;
+      } catch (err) {
+        updateState = { ...updateState, status: 'error', error: String((err && err.message) || err) };
+        emit('update');
+        return updateState;
+      }
+    }
+
+    async function installUpdate() {
+      updateState = { ...updateState, status: 'updating', error: '' };
+      emit('update');
+      try {
+        const res = await fetch(apiUrl('/wallpaper-engine/update/install'), { method: 'POST' });
+        const data = await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }));
+        if (data && data.state) {
+          updateState = { ...updateState, ...data.state };
+        } else if (!data.ok) {
+          updateState = { ...updateState, status: 'error', error: data.message || '更新失败' };
+        }
+        emit('update');
+        return data;
+      } catch (err) {
+        const msg = String((err && err.message) || err);
+        updateState = { ...updateState, status: 'error', error: msg };
+        emit('update');
+        return { ok: false, message: `更新失败：${msg}`, state: updateState };
+      }
+    }
+
     async function uploadMascotCustom(file) {
       const buf = await file.arrayBuffer();
       const data = await apiFetch('/wallpaper-engine/mascot/custom', {
@@ -366,6 +454,8 @@
       getInventory: () => inventory,
       getPresets: () => presets,
       getSystemFonts: () => systemFonts,
+      getMonitorDashboard: () => monitorDashboard,
+      getUpdateState: () => updateState,
       getTelemetry: () => runtimeTelemetry,
       getActiveWallpaper,
       setTelemetry,
@@ -376,6 +466,10 @@
       savePreset,
       deletePreset,
       loadSystemFonts,
+      loadMonitorDashboard,
+      loadUpdateStatus,
+      checkUpdate,
+      installUpdate,
       uploadFile,
       importUrl,
       deleteUpload,

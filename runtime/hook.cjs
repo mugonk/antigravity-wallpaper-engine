@@ -43,8 +43,17 @@ if (!electron || !electron.app) {
   return;
 }
 
+function readPluginVersion() {
+  try {
+    const raw = fs.readFileSync(path.join(PLUGIN_ROOT, 'plugin.json'), 'utf8');
+    const v = JSON.parse(raw).version;
+    if (v) return String(v).trim();
+  } catch {}
+  return '1.1.0';
+}
+
 const heartbeatState = {
-  pluginVersion: '1.0.2',
+  pluginVersion: readPluginVersion(),
   mode: global.__AGY_WE_MODE__ || 'asar',
   electronVersion: process.versions.electron || '',
   appVersion: '',
@@ -352,7 +361,12 @@ electron.app.whenReady().then(() => {
     }
   } catch {}
 
-  // Hot-reload renderer bundle ONLY when its size/mtime actually changed (prevents duplicate Windows watch bursts)
+  // Hot-reload renderer bundle ONLY when its size/mtime actually changed (pauses while .update-in-progress lock exists)
+  const UPDATE_LOCK_PATH = path.join(PLUGIN_ROOT, '.update-in-progress');
+  const isUpdateLocked = () => {
+    try { return fs.existsSync(UPDATE_LOCK_PATH); } catch { return false; }
+  };
+
   try {
     let reloadTimer = null;
     let lastBundleStamp = '';
@@ -360,23 +374,30 @@ electron.app.whenReady().then(() => {
       const st0 = fs.statSync(BUNDLE_PATH);
       lastBundleStamp = `${st0.size}-${Math.round(st0.mtimeMs)}`;
     } catch {}
+    const triggerBundleReload = () => {
+      reloadTimer = null;
+      if (isUpdateLocked()) {
+        reloadTimer = setTimeout(triggerBundleReload, 500);
+        return;
+      }
+      try {
+        const st = fs.statSync(BUNDLE_PATH);
+        const stamp = `${st.size}-${Math.round(st.mtimeMs)}`;
+        if (stamp === lastBundleStamp) return;
+        lastBundleStamp = stamp;
+      } catch {
+        return;
+      }
+      heartbeatState.pluginVersion = readPluginVersion();
+      writeHeartbeat();
+      for (const wc of activeWebContents) {
+        scheduleInject(wc, true, 120);
+      }
+    };
     fs.watch(__dirname, (_ev, filename) => {
       if (filename !== 'renderer.bundle.js') return;
       if (reloadTimer) clearTimeout(reloadTimer);
-      reloadTimer = setTimeout(() => {
-        reloadTimer = null;
-        try {
-          const st = fs.statSync(BUNDLE_PATH);
-          const stamp = `${st.size}-${Math.round(st.mtimeMs)}`;
-          if (stamp === lastBundleStamp) return;
-          lastBundleStamp = stamp;
-        } catch {
-          return;
-        }
-        for (const wc of activeWebContents) {
-          scheduleInject(wc, true, 120);
-        }
-      }, 450);
+      reloadTimer = setTimeout(triggerBundleReload, 450);
     });
   } catch {}
 
@@ -398,16 +419,23 @@ electron.app.whenReady().then(() => {
       }
     };
     let lastServerSig = getServerSig();
+    const triggerServerRestart = () => {
+      serverRestartTimer = null;
+      if (isUpdateLocked()) {
+        serverRestartTimer = setTimeout(triggerServerRestart, 500);
+        return;
+      }
+      const sig = getServerSig();
+      if (!sig || sig === lastServerSig) return;
+      lastServerSig = sig;
+      heartbeatState.pluginVersion = readPluginVersion();
+      writeHeartbeat();
+      restartMediaServer();
+    };
     fs.watch(serverDir, (_ev, filename) => {
       if (!filename || !filename.endsWith('.mjs')) return;
       if (serverRestartTimer) clearTimeout(serverRestartTimer);
-      serverRestartTimer = setTimeout(() => {
-        serverRestartTimer = null;
-        const sig = getServerSig();
-        if (!sig || sig === lastServerSig) return;
-        lastServerSig = sig;
-        restartMediaServer();
-      }, 650);
+      serverRestartTimer = setTimeout(triggerServerRestart, 650);
     });
   } catch {}
 }).catch(() => {});

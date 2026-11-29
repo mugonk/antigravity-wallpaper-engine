@@ -18,7 +18,7 @@
       .replace(/"/g, '&quot;');
   }
 
-  function createUiPanel(store, wallpaperLayer) {
+  function createUiPanel(store, wallpaperLayer, hooks = {}) {
     let styleEl = document.getElementById('agy-we-ui-style');
     if (styleEl) styleEl.remove();
     styleEl = document.createElement('style');
@@ -43,6 +43,8 @@
         <div class="agy-we-hdr">
           <div class="agy-we-title"><span class="agy-we-dot"></span><span>壁纸引擎</span></div>
           <div class="agy-we-hdr-actions">
+            <button type="button" class="agy-we-btn primary" data-act="open-update" style="display:none" title="发现 GitHub 新版本，点击查看与热更新"></button>
+            <button type="button" class="agy-we-btn" data-act="open-monitor" title="打开算力与用量监控台 (Ctrl+Alt+M)">监控台</button>
             <button type="button" class="agy-we-btn" data-act="toggle-enabled"></button>
             <button type="button" class="agy-we-btn" data-act="close">收起</button>
           </div>
@@ -179,6 +181,18 @@
       ropeBtn.classList.add('is-top-docked');
       toggleEnabledBtn.textContent = s.enabled ? '已开启' : '已关闭';
       toggleEnabledBtn.className = s.enabled ? 'agy-we-btn primary' : 'agy-we-btn';
+      const monBtn = root.querySelector('[data-act="open-monitor"]');
+      if (monBtn) monBtn.style.display = s.monitorEnabled === false ? 'none' : '';
+      const updBtn = root.querySelector('[data-act="open-update"]');
+      if (updBtn) {
+        const upd = store.getUpdateState();
+        if (upd && upd.hasUpdate && upd.latestVersion) {
+          updBtn.style.display = '';
+          updBtn.textContent = upd.status === 'updating' ? '更新中...' : `⬆ v${upd.latestVersion}`;
+        } else {
+          updBtn.style.display = 'none';
+        }
+      }
     }
 
     function finishRopeDrag(ev, commit) {
@@ -266,6 +280,10 @@
     const settingsModal = typeof NS.createSettingsModal === 'function'
       ? NS.createSettingsModal(store, wallpaperLayer, root, {
           showToast,
+          openMonitor: () => {
+            setOpen(false);
+            if (typeof hooks.openMonitor === 'function') hooks.openMonitor();
+          },
           openDrawerToLibrary: () => {
             activeTab = 'library';
             root.querySelectorAll('.agy-we-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'library'));
@@ -304,6 +322,20 @@
 
     backdrop.addEventListener('click', () => setOpen(false));
     root.querySelector('[data-act="close"]').addEventListener('click', () => setOpen(false));
+    const openUpdateBtn = root.querySelector('[data-act="open-update"]');
+    if (openUpdateBtn) {
+      openUpdateBtn.addEventListener('click', () => {
+        setOpen(false);
+        if (settingsModal) settingsModal.open('about');
+      });
+    }
+    const openMonitorBtn = root.querySelector('[data-act="open-monitor"]');
+    if (openMonitorBtn) {
+      openMonitorBtn.addEventListener('click', () => {
+        setOpen(false);
+        if (typeof hooks.openMonitor === 'function') hooks.openMonitor();
+      });
+    }
     toggleEnabledBtn.addEventListener('click', () => {
       const s = store.getSettings();
       store.updateSettings({ enabled: !s.enabled }, true);

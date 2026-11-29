@@ -17,9 +17,14 @@ const ROOT = path.resolve(__dirname, '..');
 // Isolate data dir BEFORE importing server modules
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-we-test-'));
 const dataDir = path.join(tmpRoot, 'data');
+const mockConvRoot = path.join(tmpRoot, 'mock-agy');
+const mockConvDir = path.join(mockConvRoot, 'conversations');
+fs.mkdirSync(mockConvDir, { recursive: true });
 process.env.AGY_WE_DATA_DIR = dataDir;
 process.env.AGY_WE_KEEP_STEAM_ENV = '1';
 process.env.DSH_WE_STEAM_ROOT = path.join(tmpRoot, 'empty-steam');
+process.env.AGY_WE_CONVERSATION_DIRS = mockConvDir;
+process.env.AGY_WE_DISABLE_AUTO_UPDATE = '1';
 
 const { startServer } = await import('../server/index.mjs');
 const {
@@ -305,6 +310,199 @@ try {
 
     const delM = await fetch(`${base}/wallpaper-engine/mascot/custom`, { method: 'DELETE' });
     assert.equal(delM.status, 200);
+  });
+
+  await runTest('9. Telemetry SQLite parser & monitor dashboard endpoints', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+
+    const encVarint = (n) => {
+      let v = BigInt(n);
+      const out = [];
+      while (v >= 0x80n) {
+        out.push(Number((v & 0x7fn) | 0x80n));
+        v >>= 7n;
+      }
+      out.push(Number(v));
+      return Buffer.from(out);
+    };
+    const pbVar = (fn, val) => Buffer.concat([encVarint((fn << 3) | 0), encVarint(val)]);
+    const pbBytes = (fn, buf) => Buffer.concat([encVarint((fn << 3) | 2), encVarint(buf.length), buf]);
+    const pbStr = (fn, str) => pbBytes(fn, Buffer.from(str, 'utf8'));
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    // Build conversation_summaries.db
+    const sumDb = new DatabaseSync(path.join(mockConvRoot, 'conversation_summaries.db'));
+    sumDb.exec('CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, step_count INTEGER, workspace_uris TEXT)');
+    sumDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)').run(
+      'conv-demo-001',
+      '液态玻璃监控台测试会话',
+      '预览文本',
+      4,
+      JSON.stringify(['file:///d:/chajian/antigravity-wallpaper-engine'])
+    );
+    sumDb.close();
+
+    // Build conversations/conv-demo-001.db
+    const cDb = new DatabaseSync(path.join(mockConvDir, 'conv-demo-001.db'));
+    cDb.exec('CREATE TABLE gen_metadata (idx INTEGER, data BLOB)');
+    cDb.exec('CREATE TABLE steps (idx INTEGER, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)');
+
+    const usagePb = Buffer.concat([
+      pbVar(2, 12000),  // uncachedIn
+      pbVar(5, 48000),  // cachedIn
+      pbVar(3, 3500),   // totalOut
+      pbVar(9, 1500),   // thinkTokens
+      pbVar(10, 2000),  // replyTokens
+    ]);
+    const durTtft = pbVar(1, 2);
+    const durStream = pbVar(1, 10);
+    const maxCtxPb = pbBytes(9, pbBytes(10, pbVar(4, 200000)));
+    const innerGen = Buffer.concat([
+      pbBytes(4, usagePb),
+      pbBytes(11, durTtft),
+      pbBytes(12, durStream),
+      maxCtxPb,
+      pbStr(21, 'Gemini 4 Neon (High)'),
+    ]);
+    const topGen = Buffer.concat([pbBytes(1, innerGen), pbVar(2, 1)]);
+    cDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, topGen);
+
+    const tsStart = pbBytes(1, pbVar(1, nowSec - 15));
+    const tsEnd = pbBytes(8, pbVar(1, nowSec - 10));
+    const toolCall1 = pbBytes(20, Buffer.concat([
+      pbStr(2, 'run_command'),
+      pbStr(3, JSON.stringify({ CommandLine: 'git status --short' })),
+    ]));
+    const toolCall2 = pbBytes(20, Buffer.concat([
+      pbStr(2, 'read_file'),
+      pbStr(3, JSON.stringify({ Path: 'C:/Users/demo/skills/antigravity-wallpaper-engine/SKILL.md' })),
+    ]));
+    cDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(0, 14, 3, Buffer.concat([tsStart, tsEnd]), null);
+    cDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(1, 132, 3, Buffer.concat([tsStart, tsEnd, toolCall1]), null);
+    cDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)').run(2, 132, 3, Buffer.concat([tsStart, tsEnd, toolCall2]), null);
+    cDb.close();
+
+    const dashRes = await fetch(`${base}/wallpaper-engine/telemetry/dashboard?refresh=1`);
+    assert.equal(dashRes.status, 200);
+    const dash = await dashRes.json();
+    assert.equal(dash.ok, true);
+    assert.equal(dash.sqliteAvailable, true);
+    assert.equal(dash.scannedConversations, 1);
+    assert.equal(dash.totals.all.tokens, 12000 + 48000 + 3500);
+    assert.equal(dash.totals.all.cached, 48000);
+    assert.equal(dash.totals.all.uncached, 12000);
+    assert.equal(dash.totals.all.output, 3500);
+    assert.equal(dash.totals.all.turns, 1);
+    assert.equal(dash.totals.all.toolCalls, 2);
+    assert.ok(dash.totals.all.costUsd > 0, 'costUsd should be calculated');
+    assert.ok(dash.totals.all.savedUsd > 0, 'savedUsd should reflect cached tokens');
+    assert.equal(dash.totals.all.topCommands[0].name, 'git');
+    assert.equal(dash.totals.all.topSkills[0].name, 'antigravity-wallpaper-engine');
+    assert.equal(dash.hourlyToday.length, 24);
+    assert.equal(dash.daily14.length, 14);
+    assert.equal(dash.heatmap.length, 140);
+    assert.ok(dash.achievement && dash.achievement.code && dash.achievement.tier >= 1);
+    assert.equal(dash.conversations.length, 1);
+    assert.equal(dash.conversations[0].title, '液态玻璃监控台测试会话');
+    assert.equal(dash.conversations[0].workspace, 'antigravity-wallpaper-engine');
+    assert.equal(dash.conversations[0].model, 'Gemini 4 Neon');
+
+    const convRes = await fetch(`${base}/wallpaper-engine/telemetry/conversation?id=conv-demo-001`);
+    assert.equal(convRes.status, 200);
+    const convJson = await convRes.json();
+    assert.equal(convJson.ok, true);
+    assert.equal(convJson.metrics.conversationId, 'conv-demo-001');
+    assert.equal(convJson.metrics.contextPct, 31);
+
+    // Monitor settings toggle persistence
+    const mSet = await (await fetch(`${base}/wallpaper-engine/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ monitorEnabled: false, monitorNavBadge: false, autoCheckUpdate: false }),
+    })).json();
+    assert.equal(mSet.settings.monitorEnabled, false);
+    assert.equal(mSet.settings.monitorNavBadge, false);
+    assert.equal(mSet.settings.autoCheckUpdate, false);
+  });
+
+  await runTest('10. Built-in GitHub Release hot-updater (semver, SHA-256, atomic apply & preserve)', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const { createHash } = await import('node:crypto');
+    const {
+      compareSemver,
+      pickReleaseZipAsset,
+      applyUpdateFromZip,
+      readInstalledVersion,
+    } = await import('../server/updater.mjs');
+
+    assert.equal(compareSemver('1.1.0', '1.0.2'), 1);
+    assert.equal(compareSemver('1.1.0', 'v1.1.0'), 0);
+    assert.equal(compareSemver('1.0.9', '1.1.0'), -1);
+
+    const picked = pickReleaseZipAsset({
+      tag_name: 'v1.1.0',
+      assets: [
+        { name: 'notes.txt', browser_download_url: 'https://example.com/notes.txt', size: 10 },
+        {
+          name: 'antigravity-wallpaper-engine-v1.1.0-win-portable.zip',
+          browser_download_url: 'https://example.com/portable.zip',
+          size: 5120,
+          digest: `sha256:${'a'.repeat(64)}`,
+        },
+      ],
+    });
+    assert.equal(picked.name, 'antigravity-wallpaper-engine-v1.1.0-win-portable.zip');
+    assert.equal(picked.sha256, 'a'.repeat(64));
+
+    // Verify HTTP /update/status endpoint reports current installed version (1.1.0)
+    const stRes = await fetch(`${base}/wallpaper-engine/update/status`);
+    assert.equal(stRes.status, 200);
+    const stJson = await stRes.json();
+    assert.equal(stJson.ok, true);
+    assert.equal(stJson.update.currentVersion, '1.1.0');
+
+    // Create synthetic installed plugin dir & v1.2.0 zip archive
+    const fakePluginDir = path.join(tmpRoot, 'fake-plugin');
+    fs.mkdirSync(path.join(fakePluginDir, 'server'), { recursive: true });
+    fs.mkdirSync(path.join(fakePluginDir, 'runtime'), { recursive: true });
+    fs.mkdirSync(path.join(fakePluginDir, 'node_modules', 'demo'), { recursive: true });
+    fs.writeFileSync(path.join(fakePluginDir, 'plugin.json'), JSON.stringify({ name: 'antigravity-wallpaper-engine', version: '1.0.2' }));
+    fs.writeFileSync(path.join(fakePluginDir, 'server', 'index.mjs'), '// v1.0.2');
+    fs.writeFileSync(path.join(fakePluginDir, 'runtime', 'renderer.bundle.js'), '// v1.0.2');
+    fs.writeFileSync(path.join(fakePluginDir, 'runtime', '.heartbeat.json'), JSON.stringify({ alive: true }));
+    fs.writeFileSync(path.join(fakePluginDir, 'node_modules', 'demo', 'keep.txt'), 'PRESERVED');
+
+    const pkgSrc = path.join(tmpRoot, 'release-src', 'antigravity-wallpaper-engine-v1.2.0');
+    fs.mkdirSync(path.join(pkgSrc, 'server'), { recursive: true });
+    fs.mkdirSync(path.join(pkgSrc, 'runtime'), { recursive: true });
+    fs.writeFileSync(path.join(pkgSrc, 'plugin.json'), JSON.stringify({ name: 'antigravity-wallpaper-engine', version: '1.2.0' }));
+    fs.writeFileSync(path.join(pkgSrc, 'server', 'index.mjs'), '// v1.2.0 updated');
+    fs.writeFileSync(path.join(pkgSrc, 'runtime', 'renderer.bundle.js'), '// v1.2.0 bundle');
+
+    const zipOut = path.join(tmpRoot, 'update-v1.2.0.zip');
+    execFileSync('powershell', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      `Compress-Archive -Path '${pkgSrc}' -DestinationPath '${zipOut}' -Force`,
+    ], { windowsHide: true });
+
+    const realSha = createHash('sha256').update(fs.readFileSync(zipOut)).digest('hex');
+
+    // Wrong SHA-256 must reject without modifying target dir
+    await assert.rejects(
+      () => applyUpdateFromZip({ zipPath: zipOut, pluginDir: fakePluginDir, expectedSha256: '0'.repeat(64) }),
+      /SHA-256/
+    );
+    assert.equal(readInstalledVersion(fakePluginDir), '1.0.2');
+
+    // Valid SHA-256 applies cleanly while preserving .heartbeat.json and existing node_modules
+    const applied = await applyUpdateFromZip({ zipPath: zipOut, pluginDir: fakePluginDir, expectedSha256: realSha });
+    assert.equal(applied.ok, true);
+    assert.equal(applied.version, '1.2.0');
+    assert.equal(readInstalledVersion(fakePluginDir), '1.2.0');
+    assert.equal(fs.readFileSync(path.join(fakePluginDir, 'server', 'index.mjs'), 'utf8'), '// v1.2.0 updated');
+    assert.equal(fs.existsSync(path.join(fakePluginDir, '.update-in-progress')), false, 'lock file must be removed');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(fakePluginDir, 'runtime', '.heartbeat.json'), 'utf8')).alive, true);
+    assert.equal(fs.readFileSync(path.join(fakePluginDir, 'node_modules', 'demo', 'keep.txt'), 'utf8'), 'PRESERVED');
   });
 
   console.log(`\n[verify] ALL ${passed} TESTS PASSED!`);
