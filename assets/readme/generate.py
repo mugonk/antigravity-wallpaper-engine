@@ -483,7 +483,7 @@ def generate_hero(theme_name: str) -> None:
     # Bottom subtle metadata strip
     f_meta = font_mono(14)
     d = ImageDraw.Draw(canvas)
-    d.text((lx + S(2), S(536)), "v1.0.0   //   Windows 10/11   //   Node.js >= 20   //   MIT License", font=f_meta, fill=t["muted"])
+    d.text((lx + S(2), S(536)), "v1.1.0   //   Windows 10/11   //   Node.js >= 20   //   MIT License", font=f_meta, fill=t["muted"])
 
     # === RIGHT SPATIAL LIQUID GLASS DESKTOP PREVIEW ===
     # A sleek miniature Antigravity 2.0 window floating right over the live aurora wallpaper!

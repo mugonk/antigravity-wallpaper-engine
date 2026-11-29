@@ -56,9 +56,27 @@
       <br><sub>支持 10 款吉祥物一键切换、自定义立绘上传、省电暂停策略与 JSON 预设导入导出</sub>
     </td>
   </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="assets/readme/showcase-monitor.jpg"><img src="assets/readme/showcase-monitor.jpg" alt="Antigravity Wallpaper Engine 冰透液态玻璃 Bento 算力监控台" width="100%" /></a>
+      <br><b>📊 算力监控台（v1.1.0 新增）· 冰透液态玻璃 Bento 视图</b>
+      <br><sub>按 <code>Ctrl + Alt + M</code> 或点击左侧栏「监控台」打开，支持四时段联动趋势曲线、星轨里程碑徽章、工具排行与全会话检索</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="assets/readme/showcase-updater.jpg"><img src="assets/readme/showcase-updater.jpg" alt="Antigravity Wallpaper Engine 内置 GitHub Release 在线热更新" width="100%" /></a>
+      <br><b>🔄 内置热更新（v1.1.0 新增）· GitHub Release 一键升级</b>
+      <br><sub>支持自动检测新版本、SHA-256 完整性校验、失败自动回滚与免重启热重载，完整保留用户配置与壁纸库</sub>
+    </td>
+  </tr>
 </table>
 
-<p align="center"><sub>点击任意图片可查看原尺寸大图；以上均为 Antigravity 2.0 + <code>presets/agy-wallpaper-preset.json</code> 实机运行截图。</sub></p>
+<p align="center"><sub>点击任意图片可查看原尺寸大图；以上展示基于 Antigravity 2.0 + <code>presets/agy-wallpaper-preset.json</code> 冰透晶玻方案。</sub></p>
+
+> [!TIP]
+> **v1.1.0 更新亮点**
+> - **冰透液态玻璃 Bento 算力监控台**：纯本地只读解析 Antigravity 会话 SQLite（零外传、零 Agent Token 开销），支持 **概览 / 算力洞察 / 会话档案** 三视图；趋势曲线随 **今日（24h 分时）/ 7天 / 30天 / 全部** 自动联动，内置定制 SVG 星轨里程碑徽章、20 周单色系活跃度矩阵与点击直达会话。
+> - **内置 GitHub Release 在线热更新**：在 **设置中心 → 关于**、右侧壁纸抽屉及监控台顶栏自动提示新版本；支持系统代理自动回退、SHA-256 校验、`.update-in-progress` 热重载防抢跑锁、自动回滚与零重启热重载。
+> - **新增快捷键**：`Ctrl + Alt + M` 一键开关算力监控台，`Esc` 快速收起浮窗。
 
 <p align="center">
   <picture>
@@ -130,6 +148,8 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugin
 ### 开始使用
 
 - 按快捷键 **`Ctrl + Alt + W`**，或点击窗口右上角的 **吉祥物拉绳**，即可打开壁纸库与液态玻璃设置面板。
+- 按快捷键 **`Ctrl + Alt + M`**，或点击左侧导航栏 **「监控台」**，即可打开冰透液态玻璃 Bento 算力监控台。
+- 在 **设置中心 → 关于** 中可随时点击 **「检查更新」** 或一键热更新至最新 GitHub Release（自动保留配置与本地壁纸）。
 - 所有设置实时原子落盘在 `~/.antigravity-wallpaper-engine/config.json`，调整滑块与配色后**即时生效，无需重启**。
 
 <h2 id="maintain"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/sec-maintain-dark.png"><img src="assets/readme/sec-maintain-light.png" alt="MAINTAIN · 常用维护与安全卸载" width="1440"></picture></h2>
@@ -168,12 +188,14 @@ antigravity-wallpaper-engine/
 │   ├── hook.cjs              # 主进程钩子（拉起本地服务、放行 loopback CSP、热重载）
 │   ├── bundle-renderer.mjs   # 渲染层打包脚本
 │   ├── renderer.bundle.js    # 打包后的渲染层产物
-│   └── renderer/             # 渲染层模块化源码（壁纸层、液态玻璃、视差特效、设置面板）
+│   └── renderer/             # 渲染层模块化源码（壁纸层、液态玻璃、视差特效、算力监控台、设置面板）
 ├── scripts/                  # 安装、卸载、ASAR 共存注入、状态诊断与一键重启脚本
 ├── server/                   # 本地 HTTP Loopback 媒体服务（端口动态分配）
 │   ├── index.mjs             # 服务入口与 API 路由
 │   ├── presets.mjs           # 预设加载与用户预设持久化
 │   ├── settings.mjs          # 配置校验与原子落盘
+│   ├── telemetry.mjs         # 本地 SQLite 只读会话解析引擎（Token / 美元 / 工具 / 热力图）
+│   ├── updater.mjs           # 内置 GitHub Release 检测、SHA-256 校验与原子热更新引擎
 │   ├── upstream/             # 复用自 dsh-wallpaper-engine 的扫描/解码/代理模块
 │   └── webwallgl/            # WebWallGL Scene 渲染桥接层
 ├── skills/                   # Antigravity 插件管理技能文档
@@ -221,6 +243,7 @@ antigravity-wallpaper-engine/
 | :--- | :--- | :---: | :--- |
 | [**`elysia395/dsh-wallpaper-engine`**](https://github.com/elysia395/dsh-wallpaper-engine) (`dsh-plugin-wallpaper-engine`) | [@elysia395](https://github.com/elysia395) 及全体贡献者 | MIT | **核心原项目出处**：本项目移植并适配自该仓库；承袭其 Steam/WE 壁纸库扫描、PKG/MP4 解析与流式服务、Web 沙箱兼容层、iOS 液态玻璃美学、经典预设与吉祥物拉绳素材 |
 | [**`oneincase/webwallgl`**](https://github.com/oneincase/webwallgl) | [@oneincase](https://github.com/oneincase) | MIT | 提供浏览器端 Wallpaper Engine **Scene 场景壁纸 WebGL 实时渲染引擎** |
+| [**`hongyanmo/agy-beautify`**](https://github.com/hongyanmo/agy-beautify) | [@hongyanmo](https://github.com/hongyanmo) | MIT | 提供 Antigravity 2.0 本地 SQLite 会话解析（Protobuf `gen_metadata` / `steps`）与 GitHub Release 热更新架构参考 |
 
 > 如果这个插件对您有帮助，也请顺手前往原项目 [**elysia395/dsh-wallpaper-engine**](https://github.com/elysia395/dsh-wallpaper-engine) 与 [**oneincase/webwallgl**](https://github.com/oneincase/webwallgl) 点一颗 ⭐ Star 支持原作者！
 
