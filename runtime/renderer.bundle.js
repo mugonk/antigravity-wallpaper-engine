@@ -5964,20 +5964,101 @@
       };
     }
 
+    function findSpaRouterNavigate() {
+      // Traverse React Fiber tree from root/sidebar to find native SPA router.navigate / navigator.push
+      const roots = [
+        document.querySelector('[data-testid="sidebar-split"]'),
+        document.querySelector('a[href*="/c/"]'),
+        document.getElementById('root'),
+        document.getElementById('app'),
+        document.body && document.body.firstElementChild,
+      ].filter(Boolean);
+
+      const visited = new Set();
+      for (const el of roots) {
+        const fk = Object.keys(el).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactContainer$'));
+        if (!fk) continue;
+        const start = el[fk];
+        if (!start) continue;
+
+        // Walk up first to find top-level RouterProvider / Context.Provider, then shallow BFS down
+        let top = start;
+        let upSteps = 0;
+        while (top && top.return && upSteps < 40) {
+          top = top.return;
+          upSteps++;
+        }
+
+        const queue = [top || start];
+        let scanned = 0;
+        while (queue.length && scanned < 260) {
+          const node = queue.shift();
+          if (!node || visited.has(node)) continue;
+          visited.add(node);
+          scanned++;
+
+          const val = node.memoizedProps && node.memoizedProps.value;
+          if (val && typeof val === 'object') {
+            // React Router DataRouter: value.router.navigate(to)
+            if (val.router && typeof val.router.navigate === 'function') {
+              return (to) => val.router.navigate(to);
+            }
+            // React Router NavigationContext: value.navigator.push(to)
+            if (val.navigator && typeof val.navigator.push === 'function') {
+              return (to) => val.navigator.push(to);
+            }
+            // TanStack Router: value.navigate({ to })
+            if (typeof val.navigate === 'function' && (val.history || val.state || val.routeTree)) {
+              return (to) => {
+                try {
+                  return val.navigate({ to });
+                } catch {
+                  return val.navigate(to);
+                }
+              };
+            }
+          }
+          if (node.child) queue.push(node.child);
+          if (node.sibling) queue.push(node.sibling);
+        }
+      }
+      return null;
+    }
+
     function openConversationById(convId) {
       if (!convId) return;
       close();
       if (location.pathname.includes(convId)) return;
+
+      // 1. Prefer clicking an existing native sidebar link/button (preserves exact ?project= & SPA state)
       try {
         const safeId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(convId) : convId;
-        const link = document.querySelector(`a[href*="${safeId}"]`);
-        if (link) {
+        const link =
+          document.querySelector(`a[href*="${safeId}"]`) ||
+          document.querySelector(`[data-conversation-id="${safeId}"]`);
+        if (link && typeof link.click === 'function') {
           link.click();
           return;
         }
       } catch {}
+
+      // Build SPA target path without ever triggering a full page reload (which drops Electron auth #t= token!)
+      const targetPath = `/c/${encodeURIComponent(convId)}`;
+
+      // 2. Try invoking the host SPA Router's native navigate() via React Fiber
       try {
-        window.location.assign(`/c/${convId}`);
+        const spaNav = findSpaRouterNavigate();
+        if (spaNav) {
+          spaNav(targetPath);
+          return;
+        }
+      } catch {}
+
+      // 3. Fallback: zero-reload History API + PopStateEvent (preserves hash auth token & live wallpaper)
+      try {
+        const hash = window.location.hash || '';
+        window.history.pushState(window.history.state, '', `${targetPath}${hash}`);
+        window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
       } catch {}
     }
 
