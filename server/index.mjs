@@ -738,7 +738,8 @@ export function createWallpaperServer(options = {}) {
     handler: (req, res) => {
       const u = new URL(req.url || '/', 'http://127.0.0.1');
       const id = u.searchParams.get('id') || '';
-      const metrics = telemetryEngine.getConversationMetrics(id);
+      const allowLatest = u.searchParams.get('allowLatest') !== '0';
+      const metrics = telemetryEngine.getConversationMetrics(id, { allowLatest });
       sendJson(res, 200, { ok: true, metrics });
     },
   });

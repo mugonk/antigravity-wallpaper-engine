@@ -46,6 +46,11 @@
           },
         })
       : null;
+    const composerStats = typeof NS.createComposerStats === 'function'
+      ? NS.createComposerStats(store, {
+          openMonitor: () => monitorView && monitorView.open(),
+        })
+      : null;
     uiPanel = NS.createUiPanel(store, wallpaperLayer, {
       openMonitor: () => monitorView && monitorView.open(),
       toggleMonitor: () => monitorView && monitorView.toggle(),
@@ -57,6 +62,7 @@
       try { wallpaperLayer.ensureMounted && wallpaperLayer.ensureMounted(); } catch {}
       try { uiPanel.ensureMounted && uiPanel.ensureMounted(); } catch {}
       try { monitorView && monitorView.ensureMounted && monitorView.ensureMounted(); } catch {}
+      try { composerStats && composerStats.ensureMounted && composerStats.ensureMounted(); } catch {}
     });
     if (document.body) {
       keepAliveObs.observe(document.body, { childList: true });
@@ -84,7 +90,7 @@
     });
 
     const api = {
-      version: cfg.version || '1.1.0',
+      version: cfg.version || '1.2.0',
       buildStamp: cfg.buildStamp || '',
       apiBase: cfg.apiBase,
       store,
@@ -99,12 +105,15 @@
         try { wallpaperLayer.ensureMounted && wallpaperLayer.ensureMounted(); } catch {}
         try { uiPanel.ensureMounted && uiPanel.ensureMounted(); } catch {}
         try { monitorView && monitorView.ensureMounted && monitorView.ensureMounted(); } catch {}
+        try { composerStats && composerStats.ensureMounted && composerStats.ensureMounted(); } catch {}
+        try { composerStats && composerStats.refresh && composerStats.refresh(); } catch {}
         try { glassEngine.rescanDom(); } catch {}
       },
       reload: () => Promise.all([store.loadSettings(), store.loadInventory(true), store.loadPresets()]),
       destroy() {
         if (updatePollTimer) { clearTimeout(updatePollTimer); updatePollTimer = null; }
         try { keepAliveObs.disconnect(); } catch {}
+        try { composerStats && composerStats.destroy(); } catch {}
         try { monitorView && monitorView.destroy(); } catch {}
         try { uiPanel.destroy(); } catch {}
         try { fxParallax.destroy(); } catch {}

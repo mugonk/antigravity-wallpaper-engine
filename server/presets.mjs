@@ -66,6 +66,8 @@ const BUILTIN_AGY_PRESETS = [
     values: {
       glassEnabled: true,
       accent: '#7dd3fc',
+      textColorPrimary: '#f9fafb',
+      textColorMuted: '#7dd3fc',
       scrim: 0.04,
       blur: 0,
       glassAlpha: 82,
@@ -93,6 +95,8 @@ const BUILTIN_AGY_PRESETS = [
     values: {
       glassEnabled: true,
       accent: '#38bdf8',
+      textColorPrimary: '#f8fafc',
+      textColorMuted: '#38bdf8',
       scrim: 0.06,
       blur: 6,
       glassAlpha: 72,
@@ -120,6 +124,8 @@ const BUILTIN_AGY_PRESETS = [
     values: {
       glassEnabled: true,
       accent: '#818cf8',
+      textColorPrimary: '#f1f5f9',
+      textColorMuted: '#a5b4fc',
       scrim: 0.20,
       blur: 14,
       glassAlpha: 42,
@@ -145,9 +151,19 @@ const BUILTIN_AGY_PRESETS = [
 function mapUpstreamPreset(raw) {
   if (!raw || typeof raw !== 'object' || !raw.id || !raw.values) return null;
   const v = raw.values;
+  const fontTheme = raw.assets && raw.assets.font && raw.assets.font.values && raw.assets.font.values.themeColors;
+  const pickThemeColor = (slot) => {
+    const entry = fontTheme && fontTheme[slot];
+    if (!entry) return '';
+    if (typeof entry === 'string') return entry;
+    return (entry.dark || entry.light || '');
+  };
+  const accent = v.accent || '#4f8cff';
   const mapped = {
     glassEnabled: true,
-    accent: v.accent || '#4f8cff',
+    accent,
+    textColorPrimary: pickThemeColor('primary') || '#f9fafb',
+    textColorMuted: pickThemeColor('secondary') || pickThemeColor('caption') || accent,
     scrim: typeof v.scrim === 'number' ? v.scrim : 0.30,
     blur: typeof v.blur === 'number' ? v.blur : 20,
     glassAlpha: typeof v.glassAlpha === 'number' ? v.glassAlpha : 55,
@@ -206,11 +222,13 @@ export function listPresets() {
       try {
         const raw = JSON.parse(readFileSync(join(userDir, file), 'utf8'));
         if (raw && raw.id && raw.values && typeof raw.values === 'object') {
+          const vals = { ...raw.values };
+          if (!vals.textColorMuted && vals.accent) vals.textColorMuted = vals.accent;
           byId.set(String(raw.id), {
             id: String(raw.id),
             name: String(raw.name || raw.id),
             builtin: false,
-            values: raw.values,
+            values: vals,
           });
         }
       } catch { /* skip */ }

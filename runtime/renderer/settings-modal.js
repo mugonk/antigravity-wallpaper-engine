@@ -551,6 +551,7 @@
           </div>
           <div class="agy-we-hint">纯本地只读解析 Antigravity 会话 SQLite，冰透液态玻璃风格展示总览、14 天趋势、20 周热力图、工具/命令/技能排行与全会话检索（快捷键 Ctrl+Alt+M）</div>
           ${switchRow('启用左侧栏「监控台」与全屏面板', 'monitorEnabled', s.monitorEnabled !== false)}
+          ${switchRow('对话框底部显示实时统计条（轮步 / Token / 上下文）', 'composerStatsEnabled', s.composerStatsEnabled !== false)}
           ${s.monitorEnabled !== false ? `
             ${switchRow('左侧栏按钮显示累计美元徽章', 'monitorNavBadge', s.monitorNavBadge !== false)}
             <div class="agy-we-perf-grid">
@@ -640,7 +641,7 @@
         <div class="agy-we-ext-card">
           <div class="agy-we-ext-card-hdr">
             <span class="agy-we-ext-card-title">版本与 GitHub 在线热更新</span>
-            <span class="agy-we-pill-val">v${escHtml(upd.currentVersion || '1.1.0')}</span>
+            <span class="agy-we-pill-val">v${escHtml(upd.currentVersion || '1.2.0')}</span>
           </div>
           <div class="agy-we-hint">自动检测 GitHub Releases 新版本，支持 SHA-256 校验、原子覆盖、自动回滚与免重启热重载（完整保留用户配置与自定义壁纸）。</div>
           ${switchRow('启动时自动检测新版本', 'autoCheckUpdate', s.autoCheckUpdate !== false)}
@@ -964,7 +965,7 @@
         setOpen(false);
         if (typeof openMonitor === 'function') openMonitor();
       } else if (act === 'reset-monitor') {
-        store.updateSettings({ monitorEnabled: true, monitorNavBadge: true }, true);
+        store.updateSettings({ monitorEnabled: true, monitorNavBadge: true, composerStatsEnabled: true }, true);
         showToast('已重置监控台设置');
       } else if (act === 'check-update') {
         showToast('正在连接 GitHub 检测最新版本...');

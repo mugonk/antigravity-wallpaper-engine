@@ -202,6 +202,47 @@ export function parseCompactStepTokens(metadataBuf, payloadBuf) {
   return { summaryTokens, summaryBytes, extraTokens };
 }
 
+export function estimateContextBreakdown({
+  usedContext = 0,
+  firstGenCtx = 0,
+  learnedBaseTokens = 0,
+  maxContext = 200_000,
+  compacted = false,
+  compactSummaryTokens = 0,
+} = {}) {
+  const total = Math.max(0, Math.round(Number(usedContext) || 0));
+  if (total <= 0) {
+    return { systemPrompt: 0, toolDefs: 0, messages: 0 };
+  }
+  const baseCap = Math.max(16_000, Math.round((Number(maxContext) || 200_000) * 0.28));
+  let baseOverhead = 0;
+
+  if (learnedBaseTokens > 0) {
+    baseOverhead = Math.min(learnedBaseTokens, baseCap);
+  } else if (compacted && compactSummaryTokens > 0) {
+    baseOverhead = Math.min(Math.max(0, total - compactSummaryTokens), baseCap);
+  } else if (firstGenCtx > 0) {
+    // First generation input = system prompt + tool definitions + first user message.
+    // Reserve ~12% (capped between 250 and 6K) of firstGenCtx for the initial user turn.
+    const firstMsgEst = Math.min(6_000, Math.max(250, Math.round(firstGenCtx * 0.12)));
+    const rawBase = Math.max(0, firstGenCtx - firstMsgEst);
+    baseOverhead = Math.min(rawBase, baseCap);
+  } else {
+    baseOverhead = Math.min(Math.round(total * 0.65), baseCap);
+  }
+
+  // Never let base overhead swallow all of usedContext when there is active conversation
+  const maxAllowedBase = compacted && compactSummaryTokens > 0
+    ? Math.max(0, total - Math.min(total, compactSummaryTokens))
+    : Math.round(total * 0.90);
+  baseOverhead = Math.max(0, Math.min(total, baseOverhead, maxAllowedBase));
+
+  const systemPrompt = Math.round(baseOverhead * 0.27);
+  const toolDefs = Math.max(0, baseOverhead - systemPrompt);
+  const messages = Math.max(0, total - systemPrompt - toolDefs);
+  return { systemPrompt, toolDefs, messages };
+}
+
 export function estimatePostCompactContext({
   firstGenCtx = 0,
   learnedBaseTokens = 0,
@@ -656,8 +697,9 @@ export function createTelemetryEngine({ conversationDirs = null } = {}) {
         ? Math.round((lastWithContext.cachedIn / lastWithContext.contextTokens) * 100)
         : null;
 
+      let learnedBaseTokens = 0;
+      let compactSummaryTokens = 0;
       if (latestCompact && latestCompact.idx > lastGenMaxStep) {
-        let learnedBaseTokens = 0;
         for (let ci = completedCompacts.length - 1; ci >= 0; ci--) {
           const prevCp = completedCompacts[ci];
           if (prevCp.idx >= latestCompact.idx) continue;
@@ -674,6 +716,8 @@ export function createTelemetryEngine({ conversationDirs = null } = {}) {
           }
         }
         compacted = true;
+        const latestCompactTok = parseCompactStepTokens(latestCompact.metadata, latestCompact.payload);
+        compactSummaryTokens = (latestCompactTok.summaryTokens || 0) + (latestCompactTok.extraTokens || 0);
         usedContext = estimatePostCompactContext({
           firstGenCtx: firstWithContext?.contextTokens || 0,
           learnedBaseTokens,
@@ -689,23 +733,107 @@ export function createTelemetryEngine({ conversationDirs = null } = {}) {
         cacheHitPct = null;
       }
 
+      // Session-wide cumulative stats (aligned with DeepSeek Harness composer telemetry bar)
+      let sessionUncachedIn = 0;
+      let sessionCachedIn = 0;
+      let sessionTotalOut = 0;
+      let sessionThinkTokens = 0;
+      let sessionReplyTokens = 0;
+      let sessionCostUsd = 0;
+      let sessionSavedUsd = 0;
+      let modelSec = 0;
+      let ttftSum = 0;
+      let ttftCount = 0;
+      let streamOutSum = 0;
+      let streamSecSum = 0;
+      let speedSum = 0;
+      let speedCount = 0;
+
+      for (const req of parsed) {
+        sessionUncachedIn += req.uncachedIn || 0;
+        sessionCachedIn += req.cachedIn || 0;
+        sessionTotalOut += req.totalOut || 0;
+        sessionThinkTokens += req.thinkTokens || 0;
+        sessionReplyTokens += req.replyTokens || 0;
+        const cost = estimateRequestCostUsd(req);
+        sessionCostUsd += cost.totalUsd;
+        sessionSavedUsd += cost.savedUsd;
+
+        if (typeof req.ttft === 'number' && req.ttft > 0) {
+          modelSec += req.ttft;
+          ttftSum += req.ttft;
+          ttftCount += 1;
+        }
+        if (typeof req.streaming === 'number' && req.streaming > 0) {
+          modelSec += req.streaming;
+          if ((req.totalOut || 0) > 0) {
+            streamOutSum += req.totalOut;
+            streamSecSum += req.streaming;
+          }
+        }
+        if (typeof req.speed === 'number' && req.speed > 0 && req.speed < 2500) {
+          speedSum += req.speed;
+          speedCount += 1;
+        }
+      }
+
+      let toolSec = 0;
+      for (const ev of toolEvents) {
+        toolSec += ev.durationSec || 0;
+      }
+
+      const sessionTotalTokens = sessionUncachedIn + sessionCachedIn + sessionTotalOut;
+      const sessionTotalIn = sessionUncachedIn + sessionCachedIn;
+      const sessionCacheHitPct = sessionTotalIn > 0
+        ? Math.round((sessionCachedIn / sessionTotalIn) * 100)
+        : null;
+      const avgTtftSec = ttftCount > 0 ? Math.round((ttftSum / ttftCount) * 10) / 10 : null;
+      const avgTps = streamSecSum > 0 && streamOutSum > 0
+        ? Math.round((streamOutSum / streamSecSum) * 10) / 10
+        : (speedCount > 0 ? Math.round((speedSum / speedCount) * 10) / 10 : (lastWithSpeed?.speed ?? null));
+
+      const contextBreakdown = estimateContextBreakdown({
+        usedContext,
+        firstGenCtx: firstWithContext?.contextTokens || 0,
+        learnedBaseTokens,
+        maxContext,
+        compacted,
+        compactSummaryTokens,
+      });
+
       const data = {
         conversationId: basename(dbPath, '.db'),
+        found: true,
         requestCount: parsed.length,
         totalSteps,
         userTurns,
+        toolCalls: toolEvents.length,
         plannerStepSec,
+        modelSec: roundSec(modelSec),
+        toolSec: roundSec(toolSec),
+        avgTtftSec,
+        avgTps,
         lastUpdatedMs: lastStepMs,
         modelName: lastWithContext?.modelDisplayName || '',
         usedContext,
         maxContext,
         contextPct: maxContext > 0 ? Math.min(100, Math.round((usedContext / maxContext) * 1000) / 10) : 0,
+        contextBreakdown,
         compacted,
         uncachedIn,
         cachedIn,
         replyTokens,
         thinkTokens,
         cacheHitPct,
+        sessionTotalTokens,
+        sessionUncachedIn,
+        sessionCachedIn,
+        sessionTotalOut,
+        sessionThinkTokens,
+        sessionReplyTokens,
+        sessionCacheHitPct,
+        sessionCostUsd: roundUsd(sessionCostUsd),
+        sessionSavedUsd: roundUsd(sessionSavedUsd),
         speedTokPerSec: lastWithSpeed?.speed ?? null,
         requests: parsed,
         toolEvents,
@@ -719,21 +847,40 @@ export function createTelemetryEngine({ conversationDirs = null } = {}) {
     }
   };
 
-  const getConversationMetrics = (conversationId) => {
-    const dbPath = resolveDb(conversationId, true);
+  const getConversationMetrics = (conversationId, { allowLatest = true } = {}) => {
+    const dbPath = resolveDb(conversationId, allowLatest);
     if (!dbPath) {
       return {
         conversationId: conversationId || '',
+        found: false,
         requestCount: 0,
+        totalSteps: 0,
+        userTurns: 0,
+        toolCalls: 0,
+        modelSec: 0,
+        toolSec: 0,
+        avgTtftSec: null,
+        avgTps: null,
         modelName: '',
         usedContext: 0,
         maxContext: 200_000,
         contextPct: 0,
+        contextBreakdown: { systemPrompt: 0, toolDefs: 0, messages: 0 },
+        compacted: false,
         uncachedIn: 0,
         cachedIn: 0,
         replyTokens: 0,
         thinkTokens: 0,
         cacheHitPct: null,
+        sessionTotalTokens: 0,
+        sessionUncachedIn: 0,
+        sessionCachedIn: 0,
+        sessionTotalOut: 0,
+        sessionThinkTokens: 0,
+        sessionReplyTokens: 0,
+        sessionCacheHitPct: null,
+        sessionCostUsd: 0,
+        sessionSavedUsd: 0,
         speedTokPerSec: null,
       };
     }

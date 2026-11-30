@@ -19,6 +19,7 @@ const PARTS = [
   'fx-parallax.js',
   'ui-styles.js',
   'monitor-view.js',
+  'composer-stats.js',
   'settings-modal.js',
   'ui-panel.js',
   'boot.js',

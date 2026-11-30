@@ -100,6 +100,7 @@
     perfFloatY: -1,
     monitorEnabled: true,
     monitorNavBadge: true,
+    composerStatsEnabled: true,
     autoCheckUpdate: true,
     typeFilter: ['scene', 'web', 'video', 'image'],
     contentRatingFilter: ['everyone', 'pg13', 'mature', 'unrated'],
@@ -134,7 +135,7 @@
     let updateState = {
       status: 'idle',
       repo: 'mugonk/antigravity-wallpaper-engine',
-      currentVersion: (config && config.version) || '1.1.0',
+      currentVersion: (config && config.version) || '1.2.0',
       latestVersion: '',
       hasUpdate: false,
       releaseTitle: '',
@@ -351,6 +352,14 @@
       return monitorInflight;
     }
 
+    async function loadConversationMetrics(conversationId = '', allowLatest = false) {
+      const qs = new URLSearchParams();
+      if (conversationId) qs.set('id', String(conversationId));
+      qs.set('allowLatest', allowLatest ? '1' : '0');
+      const data = await apiFetch(`/wallpaper-engine/telemetry/conversation?${qs.toString()}`);
+      return (data && data.metrics) ? data.metrics : null;
+    }
+
     async function loadUpdateStatus() {
       const data = await apiFetch('/wallpaper-engine/update/status');
       if (data && data.update) {
@@ -467,6 +476,7 @@
       deletePreset,
       loadSystemFonts,
       loadMonitorDashboard,
+      loadConversationMetrics,
       loadUpdateStatus,
       checkUpdate,
       installUpdate,

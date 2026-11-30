@@ -407,21 +407,46 @@ try {
     assert.equal(dash.conversations[0].workspace, 'antigravity-wallpaper-engine');
     assert.equal(dash.conversations[0].model, 'Gemini 4 Neon');
 
-    const convRes = await fetch(`${base}/wallpaper-engine/telemetry/conversation?id=conv-demo-001`);
+    const convRes = await fetch(`${base}/wallpaper-engine/telemetry/conversation?id=conv-demo-001&allowLatest=0`);
     assert.equal(convRes.status, 200);
     const convJson = await convRes.json();
     assert.equal(convJson.ok, true);
+    assert.equal(convJson.metrics.found, true);
     assert.equal(convJson.metrics.conversationId, 'conv-demo-001');
     assert.equal(convJson.metrics.contextPct, 31);
+    assert.equal(convJson.metrics.userTurns, 1);
+    assert.equal(convJson.metrics.totalSteps, 3);
+    assert.equal(convJson.metrics.toolCalls, 2);
+    assert.equal(convJson.metrics.modelSec, 12);
+    assert.equal(convJson.metrics.toolSec, 10);
+    assert.equal(convJson.metrics.avgTtftSec, 2);
+    assert.equal(convJson.metrics.avgTps, 350);
+    assert.equal(convJson.metrics.sessionTotalTokens, 12000 + 48000 + 3500);
+    assert.equal(convJson.metrics.sessionUncachedIn, 12000);
+    assert.equal(convJson.metrics.sessionCachedIn, 48000);
+    assert.equal(convJson.metrics.sessionTotalOut, 3500);
+    assert.equal(convJson.metrics.sessionCacheHitPct, 80);
+    const bd = convJson.metrics.contextBreakdown;
+    assert.ok(bd && bd.systemPrompt > 0 && bd.toolDefs > 0 && bd.messages > 0, 'contextBreakdown should split system/tools/messages');
+    assert.equal(bd.systemPrompt + bd.toolDefs + bd.messages, convJson.metrics.usedContext, 'contextBreakdown must sum to usedContext');
 
-    // Monitor settings toggle persistence
+    // Missing conversation with allowLatest=0 must not leak another session
+    const missRes = await fetch(`${base}/wallpaper-engine/telemetry/conversation?id=non-existent-id&allowLatest=0`);
+    assert.equal(missRes.status, 200);
+    const missJson = await missRes.json();
+    assert.equal(missJson.ok, true);
+    assert.equal(missJson.metrics.found, false);
+    assert.equal(missJson.metrics.sessionTotalTokens, 0);
+
+    // Monitor & composer stats settings toggle persistence
     const mSet = await (await fetch(`${base}/wallpaper-engine/settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ monitorEnabled: false, monitorNavBadge: false, autoCheckUpdate: false }),
+      body: JSON.stringify({ monitorEnabled: false, monitorNavBadge: false, composerStatsEnabled: false, autoCheckUpdate: false }),
     })).json();
     assert.equal(mSet.settings.monitorEnabled, false);
     assert.equal(mSet.settings.monitorNavBadge, false);
+    assert.equal(mSet.settings.composerStatsEnabled, false);
     assert.equal(mSet.settings.autoCheckUpdate, false);
   });
 
@@ -454,12 +479,13 @@ try {
     assert.equal(picked.name, 'antigravity-wallpaper-engine-v1.1.0-win-portable.zip');
     assert.equal(picked.sha256, 'a'.repeat(64));
 
-    // Verify HTTP /update/status endpoint reports current installed version (1.1.0)
+    // Verify HTTP /update/status endpoint reports current installed version from plugin.json
+    const expectedVersion = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin.json'), 'utf8')).version;
     const stRes = await fetch(`${base}/wallpaper-engine/update/status`);
     assert.equal(stRes.status, 200);
     const stJson = await stRes.json();
     assert.equal(stJson.ok, true);
-    assert.equal(stJson.update.currentVersion, '1.1.0');
+    assert.equal(stJson.update.currentVersion, expectedVersion);
 
     // Create synthetic installed plugin dir & v1.2.0 zip archive
     const fakePluginDir = path.join(tmpRoot, 'fake-plugin');
