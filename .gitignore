@@ -15,3 +15,7 @@ desktop.ini
 *.tmp
 .vscode/
 .idea/
+
+# Promo video build cache & >100MB uncompressed master (exceeds GitHub 100MB Git limit)
+promo/_build/
+promo/antigravity-wallpaper-engine-promo.mp4

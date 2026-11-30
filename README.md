@@ -31,6 +31,16 @@
 
 <h2 id="showcase"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/sec-showcase-dark.png"><img src="assets/readme/sec-showcase-light.png" alt="SHOWCASE · 实机效果展示" width="1440"></picture></h2>
 
+<p align="center">
+  <a href="https://github.com/mugonk/antigravity-wallpaper-engine/blob/main/promo/antigravity-wallpaper-engine-promo-web.mp4">
+    <img src="https://img.shields.io/badge/%F0%9F%8E%AC_%E8%A7%82%E7%9C%8B%E5%AE%A3%E4%BC%A0%E8%A7%86%E9%A2%91-1080p_60FPS_%C2%B7_40s-38bdf8?style=for-the-badge&labelColor=0f172a" alt="观看 1080p 60FPS 宣传视频" height="30" />
+  </a>
+  &nbsp;
+  <a href="https://github.com/mugonk/antigravity-wallpaper-engine/raw/main/promo/antigravity-wallpaper-engine-promo-web.mp4">
+    <img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F_%E7%9B%B4%E6%8E%A5%E4%B8%8B%E8%BD%BD_MP4-29.5_MB-6366f1?style=for-the-badge&labelColor=0f172a" alt="直接下载宣传视频 MP4" height="30" />
+  </a>
+</p>
+
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
