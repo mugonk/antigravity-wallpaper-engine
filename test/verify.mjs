@@ -531,6 +531,67 @@ try {
     assert.equal(fs.readFileSync(path.join(fakePluginDir, 'node_modules', 'demo', 'keep.txt'), 'utf8'), 'PRESERVED');
   });
 
+  await runTest('11. Startup no-freeze guard (no MutationObserver classList loop when inactive)', async () => {
+    const glassSrc = fs.readFileSync(path.join(ROOT, 'runtime', 'renderer', 'glass-engine.js'), 'utf8');
+    const wpSrc = fs.readFileSync(path.join(ROOT, 'runtime', 'renderer', 'wallpaper-layer.js'), 'utf8');
+    assert.ok(
+      !glassSrc.includes("document.documentElement.classList.remove('agy-we-overlay-open')"),
+      'glass-engine must guard classList.remove on <html> to avoid Blink MutationObserver microtask loops'
+    );
+    assert.ok(
+      !wpSrc.includes("document.documentElement.classList.toggle('agy-we-active'"),
+      'wallpaper-layer must guard <html> class mutations instead of calling classList.toggle unconditionally'
+    );
+
+    const { spawnSync } = await import('node:child_process');
+    const { pathToFileURL } = await import('node:url');
+    const chromeCandidates = [
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    ];
+    const chromeExe = chromeCandidates.find((p) => fs.existsSync(p));
+    if (chromeExe) {
+      const reproHtml = path.join(tmpRoot, 'repro-inactive-boot.html');
+      const bundleUrl = pathToFileURL(path.join(ROOT, 'runtime', 'renderer.bundle.js')).href;
+      fs.writeFileSync(reproHtml, `<!doctype html>
+<html class="dark"><head><meta charset="utf-8"></head><body>
+<div id="root">boot</div>
+<script>
+window.electronNative = {};
+window.__AGY_WE_CONFIG__ = { apiBase: 'http://127.0.0.1:1', version: '1.2.1', buildStamp: 'verify-11' };
+window.fetch = async (url) => {
+  const u = String(url);
+  let data = { ok: true };
+  if (u.includes('/settings')) data = { ok: true, settings: { enabled: true, wallpaperId: '' } };
+  else if (u.includes('/inventory')) data = { ok: true, wallpapers: [], playlists: [], total: 0 };
+  else if (u.includes('/presets')) data = { ok: true, presets: [] };
+  else if (u.includes('/update/status')) data = { ok: true, update: { status: 'idle', hasUpdate: false } };
+  else if (u.includes('/system-fonts')) data = { ok: true, families: [], builtin: [], builtinMono: [] };
+  else if (u.includes('/telemetry/conversation')) data = { ok: true, metrics: { found: false } };
+  else if (u.includes('/telemetry/dashboard')) data = { ok: true, scannedConversations: 0, totals: { all: {} } };
+  return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => data, text: async () => JSON.stringify(data) };
+};
+setTimeout(() => { document.getElementById('root').textContent = 'BOOT_RESPONSIVE_OK'; }, 180);
+</script>
+<script src="${bundleUrl}"></script>
+</body></html>`, 'utf8');
+      const profDir = path.join(tmpRoot, 'chrome-prof');
+      const res = spawnSync(chromeExe, [
+        '--headless=new',
+        '--no-sandbox',
+        '--disable-gpu',
+        `--user-data-dir=${profDir}`,
+        '--virtual-time-budget=800',
+        '--dump-dom',
+        pathToFileURL(reproHtml).href,
+      ], { encoding: 'utf8', timeout: 8000 });
+      assert.equal(res.status, 0, `headless Chromium must exit cleanly without hanging (err=${res.error?.code || res.status})`);
+      assert.ok((res.stdout || '').includes('BOOT_RESPONSIVE_OK'), 'renderer event loop must stay responsive when wallpaperId is empty');
+    }
+  });
+
   console.log(`\n[verify] ALL ${passed} TESTS PASSED!`);
 } finally {
   if (srv) await srv.close();

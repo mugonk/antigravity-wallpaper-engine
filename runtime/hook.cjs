@@ -49,7 +49,7 @@ function readPluginVersion() {
     const v = JSON.parse(raw).version;
     if (v) return String(v).trim();
   } catch {}
-  return '1.2.0';
+  return '1.2.1';
 }
 
 const heartbeatState = {
@@ -191,7 +191,8 @@ function restartMediaServer() {
   }
 }
 
-startMediaServer();
+// Server is launched inside app.whenReady() so second-instance launches that exit
+// on requestSingleInstanceLock() never leave orphan background server processes.
 
 // 2. Patch CSP strictly to allow this plugin's loopback origin (127.0.0.1:<port>)
 function appendCspSource(csp, directive, origin) {
@@ -233,8 +234,16 @@ function isCandidateHubUrl(url) {
   return false;
 }
 
+function isHubWebContents(wc) {
+  if (!wc || wc.isDestroyed()) return false;
+  if (typeof wc.getType === 'function' && wc.getType() === 'webview') return false;
+  const defSes = electron.session && electron.session.defaultSession;
+  if (defSes && wc.session && wc.session !== defSes) return false;
+  return true;
+}
+
 function scheduleInject(wc, forceReload = false, delayMs = 90) {
-  if (!wc || wc.isDestroyed()) return;
+  if (!isHubWebContents(wc)) return;
   if (forceReload) injectPendingForce.set(wc, true);
   const prev = injectTimers.get(wc);
   if (prev) clearTimeout(prev);
@@ -248,10 +257,10 @@ function scheduleInject(wc, forceReload = false, delayMs = 90) {
 }
 
 function injectIntoWebContents(wc, forceReload = false) {
-  if (!wc || wc.isDestroyed()) return;
+  if (!isHubWebContents(wc)) return;
   if (!serverInfo || !serverInfo.apiBase) {
     serverReadyPromise.then((info) => {
-      if (info && !wc.isDestroyed()) scheduleInject(wc, forceReload, 50);
+      if (info && isHubWebContents(wc)) scheduleInject(wc, forceReload, 50);
     });
     return;
   }
@@ -303,7 +312,12 @@ function injectIntoWebContents(wc, forceReload = false) {
           }
         });
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (err && !wc.isDestroyed()) {
+          heartbeatState.lastError = `inject: ${String(err.message || err).slice(0, 240)}`;
+          writeHeartbeat();
+        }
+      })
       .finally(() => {
         injectInFlight.delete(wc);
         if (injectPendingForce.get(wc) && !wc.isDestroyed()) {
@@ -317,7 +331,7 @@ function injectIntoWebContents(wc, forceReload = false) {
 }
 
 electron.app.on('web-contents-created', (_event, wc) => {
-  if (!wc) return;
+  if (!isHubWebContents(wc)) return;
   activeWebContents.add(wc);
   wc.on('destroyed', () => {
     activeWebContents.delete(wc);
@@ -325,13 +339,16 @@ electron.app.on('web-contents-created', (_event, wc) => {
     if (t) clearTimeout(t);
     injectTimers.delete(wc);
   });
-  wc.on('dom-ready', () => scheduleInject(wc, false, 60));
+  // Prefer did-finish-load so Antigravity's loadingOverlay clears & React hydrates first;
+  // dom-ready acts only as a gentle fallback if subresources delay load.
+  wc.on('dom-ready', () => scheduleInject(wc, false, 450));
   wc.on('did-finish-load', () => scheduleInject(wc, false, 120));
-  wc.on('did-navigate', () => scheduleInject(wc, false, 120));
+  wc.on('did-navigate', () => scheduleInject(wc, false, 140));
   wc.on('did-navigate-in-page', () => scheduleInject(wc, false, 100));
 });
 
 electron.app.whenReady().then(() => {
+  startMediaServer();
   writeHeartbeat();
 
   // Register scoped CSP patch once app is ready
@@ -339,24 +356,33 @@ electron.app.whenReady().then(() => {
     const ses = electron.session && electron.session.defaultSession;
     if (ses && ses.webRequest) {
       ses.webRequest.onHeadersReceived((details, callback) => {
-        const headers = details.responseHeaders;
-        if (!headers || !serverInfo || !serverInfo.apiBase) {
-          callback({ responseHeaders: headers });
-          return;
-        }
-        // Only patch Hub documents, skip external internet responses
-        if (!isCandidateHubUrl(details.url || '')) {
-          callback({ responseHeaders: headers });
-          return;
-        }
-        const origin = serverInfo.apiBase;
-        for (const key of Object.keys(headers)) {
-          if (key.toLowerCase() === 'content-security-policy') {
-            const vals = Array.isArray(headers[key]) ? headers[key] : [headers[key]];
-            headers[key] = vals.map((v) => patchCspHeaderValue(String(v), origin));
+        const headers = details && details.responseHeaders;
+        try {
+          if (!headers || !serverInfo || !serverInfo.apiBase) {
+            callback(headers ? { responseHeaders: headers } : {});
+            return;
           }
+          const rt = details.resourceType;
+          if (rt && rt !== 'mainFrame' && rt !== 'subFrame') {
+            callback({ responseHeaders: headers });
+            return;
+          }
+          // Only patch Hub documents, skip external internet responses
+          if (!isCandidateHubUrl(details.url || '')) {
+            callback({ responseHeaders: headers });
+            return;
+          }
+          const origin = serverInfo.apiBase;
+          for (const key of Object.keys(headers)) {
+            if (key.toLowerCase() === 'content-security-policy') {
+              const vals = Array.isArray(headers[key]) ? headers[key] : [headers[key]];
+              headers[key] = vals.map((v) => patchCspHeaderValue(String(v), origin));
+            }
+          }
+          callback({ responseHeaders: headers });
+        } catch {
+          try { callback(headers ? { responseHeaders: headers } : {}); } catch {}
         }
-        callback({ responseHeaders: headers });
       });
     }
   } catch {}

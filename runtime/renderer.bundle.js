@@ -140,7 +140,7 @@
     let updateState = {
       status: 'idle',
       repo: 'mugonk/antigravity-wallpaper-engine',
-      currentVersion: (config && config.version) || '1.2.0',
+      currentVersion: (config && config.version) || '1.2.1',
       latestVersion: '',
       hasUpdate: false,
       releaseTitle: '',
@@ -196,13 +196,13 @@
       return body;
     }
 
-    async function loadSettings() {
+    async function loadSettings(opts = {}) {
       const data = await apiFetch('/wallpaper-engine/settings');
       if (data && data.settings) {
         settings = { ...DEFAULT_STATE, ...data.settings };
         if (settings.startPaused) settings.paused = true;
         runtimeTelemetry.serverOk = true;
-        emit('settings');
+        if (!opts || !opts.silent) emit('settings');
       }
       return settings;
     }
@@ -243,23 +243,23 @@
       }
     }
 
-    async function loadInventory(forceRescan = false) {
+    async function loadInventory(forceRescan = false, opts = {}) {
       const data = forceRescan
         ? await apiFetch('/wallpaper-engine/rescan', { method: 'POST' })
         : await apiFetch('/wallpaper-engine/inventory');
       if (data && typeof data === 'object') {
         inventory = { ...inventory, ...data, loaded: true };
         runtimeTelemetry.serverOk = true;
-        emit('inventory');
+        if (!opts || !opts.silent) emit('inventory');
       }
       return inventory;
     }
 
-    async function loadPresets() {
+    async function loadPresets(opts = {}) {
       const data = await apiFetch('/wallpaper-engine/presets');
       if (data && Array.isArray(data.presets)) {
         presets = data.presets;
-        emit('presets');
+        if (!opts || !opts.silent) emit('presets');
       }
       return presets;
     }
@@ -642,9 +642,13 @@
       const wp = store.getActiveWallpaper();
       const hasWp = Boolean(s.enabled && wp);
       root.style.display = hasWp ? 'block' : 'none';
-      document.documentElement.classList.toggle('agy-we-active', hasWp);
+      const hadActive = document.documentElement.classList.contains('agy-we-active');
+      if (hasWp && !hadActive) document.documentElement.classList.add('agy-we-active');
+      else if (!hasWp && hadActive) document.documentElement.classList.remove('agy-we-active');
       if (!hasWp) {
-        document.documentElement.style.removeProperty('--agy-we-underlay');
+        if (document.documentElement.style.getPropertyValue('--agy-we-underlay')) {
+          document.documentElement.style.removeProperty('--agy-we-underlay');
+        }
         return;
       }
 
@@ -1094,7 +1098,9 @@
         document.removeEventListener('visibilitychange', onVisibilityChange);
         window.removeEventListener('blur', onWinBlur);
         window.removeEventListener('focus', onWinFocus);
-        document.documentElement.classList.remove('agy-we-active');
+        if (document.documentElement.classList.contains('agy-we-active')) {
+          document.documentElement.classList.remove('agy-we-active');
+        }
         document.documentElement.style.removeProperty('--agy-we-underlay');
         try { root.remove(); } catch {}
       },
@@ -1222,6 +1228,14 @@
     if (el && el.hasAttribute(name)) el.removeAttribute(name);
   }
 
+  function safeClassAdd(el, cls) {
+    if (el && el.classList && !el.classList.contains(cls)) el.classList.add(cls);
+  }
+
+  function safeClassRemove(el, cls) {
+    if (el && el.classList && el.classList.contains(cls)) el.classList.remove(cls);
+  }
+
   function hasFixedDescendant(el) {
     try {
       return Boolean(el.querySelector('[style*="position: fixed"], [style*="position:fixed"]'));
@@ -1262,6 +1276,9 @@
     let overlayNavTimer = null;
     let lastSidebarReconcileAt = 0;
     let lastFullScanAt = 0;
+    let lastDetectedDark = null;
+    let themeApplyTimer = null;
+    let destroyed = false;
 
     const MANAGED_ATTRS = [
       'data-agy-we-shell',
@@ -1769,7 +1786,7 @@
         overlayNavTimer = null;
       }
       detachOverlayAttrObs();
-      document.documentElement.classList.remove('agy-we-overlay-open');
+      safeClassRemove(document.documentElement, 'agy-we-overlay-open');
       setFocusVeilOpen(false);
       document.querySelectorAll('[data-agy-we-overlay-backdrop]').forEach((el) => el.removeAttribute('data-agy-we-overlay-backdrop'));
       document.querySelectorAll('[data-agy-we-has-backdrop]').forEach((el) => el.removeAttribute('data-agy-we-has-backdrop'));
@@ -1797,9 +1814,9 @@
         }
         // Mirror #agy-we-modal-backdrop: direct class toggle for immediate, silky 220ms GPU opacity transition
         // (NO wallpaper pause, NO :root style invalidation, NO 1-frame rAF lag!)
-        focusVeil.classList.add('open');
+        safeClassAdd(focusVeil, 'open');
       } else {
-        focusVeil.classList.remove('open');
+        safeClassRemove(focusVeil, 'open');
       }
     }
 
@@ -1935,7 +1952,7 @@
       activeOverlayOuterEl = outerOverlayEl;
       activeOverlayDialogEl = dialogEl;
       lastSettingsNav = navEl;
-      document.documentElement.classList.add('agy-we-overlay-open');
+      safeClassAdd(document.documentElement, 'agy-we-overlay-open');
       attachOverlayAttrObs(outerOverlayEl, dialogEl);
 
       // Centered dialog: pair #agy-we-focus-veil (8px soft blur) + dialog (28px rich liquid glass), identical to #agy-we-modal!
@@ -2000,7 +2017,7 @@
       }, delayMs);
     }
 
-    function clearDomMarks() {
+    function clearDomMarks(removeThemeAttr = false) {
       for (const attr of MANAGED_ATTRS) {
         document.querySelectorAll(`[${attr}]`).forEach((el) => el.removeAttribute(attr));
       }
@@ -2015,8 +2032,10 @@
       }
       detachOverlayAttrObs();
       setFocusVeilOpen(false);
-      document.documentElement.classList.remove('agy-we-overlay-open');
-      document.documentElement.removeAttribute('data-agy-we-theme');
+      safeClassRemove(document.documentElement, 'agy-we-overlay-open');
+      if (removeThemeAttr) {
+        delAttr(document.documentElement, 'data-agy-we-theme');
+      }
     }
 
     function tagComposerInput(inp, vw, vh, composerTagged, protectedMainAncestors) {
@@ -2569,11 +2588,13 @@
     }
 
     function apply() {
+      if (destroyed) return;
       const s = store.getSettings();
       const wp = store.getActiveWallpaper();
       const active = Boolean(s.enabled && wp);
       const isDark = detectDarkTheme();
-      document.documentElement.setAttribute('data-agy-we-theme', isDark ? 'dark' : 'light');
+      lastDetectedDark = isDark;
+      setAttr(document.documentElement, 'data-agy-we-theme', isDark ? 'dark' : 'light');
 
       const accent = (s.themeFollow && wp && wp.schemeColor) ? wp.schemeColor : (s.accent || '#75e6f5');
       const [ar, ag, ab] = hexToRgb(accent, [117, 230, 245]);
@@ -3079,9 +3100,12 @@
         }
       }
 
-      styleEl.textContent = rules.join('\n');
+      const nextCss = rules.join('\n');
+      if (styleEl.textContent !== nextCss) {
+        styleEl.textContent = nextCss;
+      }
       if (active) scheduleScan(50);
-      else clearDomMarks();
+      else clearDomMarks(false);
     }
 
     const unsub = store.subscribe((topic) => {
@@ -3090,10 +3114,24 @@
       }
     });
 
+    const scheduleThemeApply = () => {
+      if (destroyed || themeApplyTimer !== null) return;
+      themeApplyTimer = setTimeout(() => {
+        themeApplyTimer = null;
+        if (destroyed) return;
+        if (detectDarkTheme() === lastDetectedDark) return;
+        apply();
+      }, 16);
+    };
+
     const themeObs = new MutationObserver((muts) => {
+      if (destroyed) return;
       for (const m of muts) {
         if (m.attributeName === 'data-agy-we-theme' || m.attributeName === 'style') continue;
-        apply();
+        // Guard against Chromium DOMTokenList.remove() firing class mutations on no-op removals
+        if (detectDarkTheme() !== lastDetectedDark) {
+          scheduleThemeApply();
+        }
         return;
       }
     });
@@ -3255,6 +3293,7 @@
       apply,
       rescanDom: scanAndTagDom,
       destroy() {
+        destroyed = true;
         unsub();
         themeObs.disconnect();
         domObs.disconnect();
@@ -3267,10 +3306,11 @@
         if (scanTimer) clearTimeout(scanTimer);
         if (sidebarReconcileTimer) clearTimeout(sidebarReconcileTimer);
         if (hoverRaf) cancelAnimationFrame(hoverRaf);
+        if (themeApplyTimer !== null) clearTimeout(themeApplyTimer);
         if (overlayNavTimer) clearTimeout(overlayNavTimer);
         clearTimeout(settle1);
         clearTimeout(settle2);
-        clearDomMarks();
+        clearDomMarks(true);
         try { if (focusVeil) focusVeil.remove(); } catch {}
         try { styleEl.remove(); } catch {}
       },
@@ -6891,10 +6931,16 @@
 
     window.addEventListener('keydown', onKeyDown, true);
 
+    let themeSyncRaf = null;
     if (typeof MutationObserver !== 'undefined' && document.documentElement) {
       themeObs = new MutationObserver(() => {
-        updateNavVisual();
-        if (isOpen) renderOverlay(false);
+        if (destroyed || themeSyncRaf !== null) return;
+        themeSyncRaf = requestAnimationFrame(() => {
+          themeSyncRaf = null;
+          if (destroyed) return;
+          updateNavVisual();
+          if (isOpen) renderOverlay(false);
+        });
       });
       themeObs.observe(document.documentElement, {
         attributes: true,
@@ -6919,11 +6965,11 @@
       if (!destroyed) syncSidebarNav();
     }, 1800);
 
-    setTimeout(() => {
+    const initialDashTimer = setTimeout(() => {
       if (!destroyed && store.getSettings().monitorEnabled !== false) {
         store.loadMonitorDashboard(false).catch(() => {});
       }
-    }, 900);
+    }, 2200);
 
     syncSidebarNav();
 
@@ -6940,6 +6986,11 @@
         destroyed = true;
         close();
         clearInterval(navPollTimer);
+        clearTimeout(initialDashTimer);
+        if (themeSyncRaf !== null) {
+          cancelAnimationFrame(themeSyncRaf);
+          themeSyncRaf = null;
+        }
         if (themeObs) {
           try { themeObs.disconnect(); } catch {}
           themeObs = null;
@@ -8163,10 +8214,29 @@
     window.addEventListener('hashchange', onRouteChange);
     document.addEventListener('visibilitychange', onVisibility);
 
+    let themeSyncRaf = null;
+    let overlaySyncRaf = null;
+    const scheduleThemeSync = () => {
+      if (destroyed || themeSyncRaf !== null) return;
+      themeSyncRaf = requestAnimationFrame(() => {
+        themeSyncRaf = null;
+        if (destroyed) return;
+        applyTheme(false);
+        syncOverlayBlurState();
+        renderBar();
+      });
+    };
+    const scheduleOverlaySync = () => {
+      if (destroyed || overlaySyncRaf !== null) return;
+      overlaySyncRaf = requestAnimationFrame(() => {
+        overlaySyncRaf = null;
+        if (destroyed) return;
+        syncOverlayBlurState();
+      });
+    };
+
     const themeObs = new MutationObserver(() => {
-      applyTheme(false);
-      syncOverlayBlurState();
-      renderBar();
+      scheduleThemeSync();
     });
     themeObs.observe(document.documentElement, {
       attributes: true,
@@ -8175,7 +8245,7 @@
 
     // Instant sync when focus-veil / settings modal / drawer opens or closes
     const overlayWatchObs = new MutationObserver(() => {
-      syncOverlayBlurState();
+      scheduleOverlaySync();
     });
     const attachOverlayWatch = () => {
       for (const id of ['agy-we-focus-veil', 'agy-we-modal', 'agy-we-modal-backdrop', 'agy-we-drawer']) {
@@ -8240,6 +8310,8 @@
         clearInterval(geomTimer);
         if (hoverOpenTimer) clearTimeout(hoverOpenTimer);
         if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
+        if (themeSyncRaf !== null) { cancelAnimationFrame(themeSyncRaf); themeSyncRaf = null; }
+        if (overlaySyncRaf !== null) { cancelAnimationFrame(overlaySyncRaf); overlaySyncRaf = null; }
         unsub();
         themeObs.disconnect();
         try { overlayWatchObs.disconnect(); } catch {}
@@ -8905,7 +8977,7 @@
         <div class="agy-we-ext-card">
           <div class="agy-we-ext-card-hdr">
             <span class="agy-we-ext-card-title">版本与 GitHub 在线热更新</span>
-            <span class="agy-we-pill-val">v${escHtml(upd.currentVersion || '1.2.0')}</span>
+            <span class="agy-we-pill-val">v${escHtml(upd.currentVersion || '1.2.1')}</span>
           </div>
           <div class="agy-we-hint">自动检测 GitHub Releases 新版本，支持 SHA-256 校验、原子覆盖、自动回滚与免重启热重载（完整保留用户配置与自定义壁纸）。</div>
           ${switchRow('启动时自动检测新版本', 'autoCheckUpdate', s.autoCheckUpdate !== false)}
@@ -10460,40 +10532,72 @@
     });
 
     // Self-heal guard: if React or a route change ever removes our nodes from body, re-attach them
-    const keepAliveObs = new MutationObserver(() => {
-      if (!document.body) return;
+    let destroyed = false;
+    let keepAliveRaf = null;
+    let keepAliveTimer = null;
+    const runKeepAlive = () => {
+      keepAliveRaf = null;
+      keepAliveTimer = null;
+      if (destroyed || !document.body) return;
       try { wallpaperLayer.ensureMounted && wallpaperLayer.ensureMounted(); } catch {}
       try { uiPanel.ensureMounted && uiPanel.ensureMounted(); } catch {}
       try { monitorView && monitorView.ensureMounted && monitorView.ensureMounted(); } catch {}
       try { composerStats && composerStats.ensureMounted && composerStats.ensureMounted(); } catch {}
+    };
+    const scheduleKeepAlive = () => {
+      if (destroyed || keepAliveRaf !== null || keepAliveTimer !== null) return;
+      if (typeof requestAnimationFrame === 'function') {
+        keepAliveRaf = requestAnimationFrame(runKeepAlive);
+      } else {
+        keepAliveTimer = setTimeout(runKeepAlive, 16);
+      }
+    };
+    const keepAliveObs = new MutationObserver((muts) => {
+      if (destroyed || !document.body) return;
+      const missingCore =
+        !document.getElementById('agy-we-bg-layer') ||
+        !document.getElementById('agy-we-ui-root') ||
+        !document.getElementById('agy-we-composer-stats-root');
+      if (missingCore) {
+        scheduleKeepAlive();
+        return;
+      }
+      for (const m of muts) {
+        if (m.removedNodes && m.removedNodes.length) {
+          scheduleKeepAlive();
+          return;
+        }
+      }
     });
     if (document.body) {
       keepAliveObs.observe(document.body, { childList: true });
     }
 
-    // Initial async hydration
+    // Initial async hydration: wait for settings + inventory together before emitting 'all'
+    // to prevent a transient active=false flash during startup.
     let updatePollTimer = null;
     Promise.all([
-      store.loadSettings().catch(() => null),
-      store.loadInventory(false).catch(() => null),
-      store.loadPresets().catch(() => null),
-      store.loadUpdateStatus().catch(() => null),
+      store.loadSettings({ silent: true }).catch(() => null),
+      store.loadInventory(false, { silent: true }).catch(() => null),
+      store.loadPresets({ silent: true }).catch(() => null),
     ]).then(() => {
+      if (destroyed) return;
       const s = store.getSettings();
       if (s.fontCustom) {
         store.loadSystemFonts(false).catch(() => {});
       }
       store.emit('all');
+      store.loadUpdateStatus().catch(() => null);
       if (s.autoCheckUpdate !== false) {
         updatePollTimer = setTimeout(() => {
           updatePollTimer = null;
-          store.loadUpdateStatus().catch(() => {});
+          if (!destroyed) store.loadUpdateStatus().catch(() => {});
         }, 12_000);
       }
     });
 
     const api = {
-      version: cfg.version || '1.2.0',
+      version: cfg.version || '1.2.1',
       buildStamp: cfg.buildStamp || '',
       apiBase: cfg.apiBase,
       store,
@@ -10514,7 +10618,10 @@
       },
       reload: () => Promise.all([store.loadSettings(), store.loadInventory(true), store.loadPresets()]),
       destroy() {
+        destroyed = true;
         if (updatePollTimer) { clearTimeout(updatePollTimer); updatePollTimer = null; }
+        if (keepAliveRaf !== null) { cancelAnimationFrame(keepAliveRaf); keepAliveRaf = null; }
+        if (keepAliveTimer !== null) { clearTimeout(keepAliveTimer); keepAliveTimer = null; }
         try { keepAliveObs.disconnect(); } catch {}
         try { composerStats && composerStats.destroy(); } catch {}
         try { monitorView && monitorView.destroy(); } catch {}

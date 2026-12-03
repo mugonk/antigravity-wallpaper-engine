@@ -138,9 +138,13 @@
       const wp = store.getActiveWallpaper();
       const hasWp = Boolean(s.enabled && wp);
       root.style.display = hasWp ? 'block' : 'none';
-      document.documentElement.classList.toggle('agy-we-active', hasWp);
+      const hadActive = document.documentElement.classList.contains('agy-we-active');
+      if (hasWp && !hadActive) document.documentElement.classList.add('agy-we-active');
+      else if (!hasWp && hadActive) document.documentElement.classList.remove('agy-we-active');
       if (!hasWp) {
-        document.documentElement.style.removeProperty('--agy-we-underlay');
+        if (document.documentElement.style.getPropertyValue('--agy-we-underlay')) {
+          document.documentElement.style.removeProperty('--agy-we-underlay');
+        }
         return;
       }
 
@@ -590,7 +594,9 @@
         document.removeEventListener('visibilitychange', onVisibilityChange);
         window.removeEventListener('blur', onWinBlur);
         window.removeEventListener('focus', onWinFocus);
-        document.documentElement.classList.remove('agy-we-active');
+        if (document.documentElement.classList.contains('agy-we-active')) {
+          document.documentElement.classList.remove('agy-we-active');
+        }
         document.documentElement.style.removeProperty('--agy-we-underlay');
         try { root.remove(); } catch {}
       },

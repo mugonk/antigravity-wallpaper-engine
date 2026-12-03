@@ -115,6 +115,14 @@
     if (el && el.hasAttribute(name)) el.removeAttribute(name);
   }
 
+  function safeClassAdd(el, cls) {
+    if (el && el.classList && !el.classList.contains(cls)) el.classList.add(cls);
+  }
+
+  function safeClassRemove(el, cls) {
+    if (el && el.classList && el.classList.contains(cls)) el.classList.remove(cls);
+  }
+
   function hasFixedDescendant(el) {
     try {
       return Boolean(el.querySelector('[style*="position: fixed"], [style*="position:fixed"]'));
@@ -155,6 +163,9 @@
     let overlayNavTimer = null;
     let lastSidebarReconcileAt = 0;
     let lastFullScanAt = 0;
+    let lastDetectedDark = null;
+    let themeApplyTimer = null;
+    let destroyed = false;
 
     const MANAGED_ATTRS = [
       'data-agy-we-shell',
@@ -662,7 +673,7 @@
         overlayNavTimer = null;
       }
       detachOverlayAttrObs();
-      document.documentElement.classList.remove('agy-we-overlay-open');
+      safeClassRemove(document.documentElement, 'agy-we-overlay-open');
       setFocusVeilOpen(false);
       document.querySelectorAll('[data-agy-we-overlay-backdrop]').forEach((el) => el.removeAttribute('data-agy-we-overlay-backdrop'));
       document.querySelectorAll('[data-agy-we-has-backdrop]').forEach((el) => el.removeAttribute('data-agy-we-has-backdrop'));
@@ -690,9 +701,9 @@
         }
         // Mirror #agy-we-modal-backdrop: direct class toggle for immediate, silky 220ms GPU opacity transition
         // (NO wallpaper pause, NO :root style invalidation, NO 1-frame rAF lag!)
-        focusVeil.classList.add('open');
+        safeClassAdd(focusVeil, 'open');
       } else {
-        focusVeil.classList.remove('open');
+        safeClassRemove(focusVeil, 'open');
       }
     }
 
@@ -828,7 +839,7 @@
       activeOverlayOuterEl = outerOverlayEl;
       activeOverlayDialogEl = dialogEl;
       lastSettingsNav = navEl;
-      document.documentElement.classList.add('agy-we-overlay-open');
+      safeClassAdd(document.documentElement, 'agy-we-overlay-open');
       attachOverlayAttrObs(outerOverlayEl, dialogEl);
 
       // Centered dialog: pair #agy-we-focus-veil (8px soft blur) + dialog (28px rich liquid glass), identical to #agy-we-modal!
@@ -893,7 +904,7 @@
       }, delayMs);
     }
 
-    function clearDomMarks() {
+    function clearDomMarks(removeThemeAttr = false) {
       for (const attr of MANAGED_ATTRS) {
         document.querySelectorAll(`[${attr}]`).forEach((el) => el.removeAttribute(attr));
       }
@@ -908,8 +919,10 @@
       }
       detachOverlayAttrObs();
       setFocusVeilOpen(false);
-      document.documentElement.classList.remove('agy-we-overlay-open');
-      document.documentElement.removeAttribute('data-agy-we-theme');
+      safeClassRemove(document.documentElement, 'agy-we-overlay-open');
+      if (removeThemeAttr) {
+        delAttr(document.documentElement, 'data-agy-we-theme');
+      }
     }
 
     function tagComposerInput(inp, vw, vh, composerTagged, protectedMainAncestors) {
@@ -1462,11 +1475,13 @@
     }
 
     function apply() {
+      if (destroyed) return;
       const s = store.getSettings();
       const wp = store.getActiveWallpaper();
       const active = Boolean(s.enabled && wp);
       const isDark = detectDarkTheme();
-      document.documentElement.setAttribute('data-agy-we-theme', isDark ? 'dark' : 'light');
+      lastDetectedDark = isDark;
+      setAttr(document.documentElement, 'data-agy-we-theme', isDark ? 'dark' : 'light');
 
       const accent = (s.themeFollow && wp && wp.schemeColor) ? wp.schemeColor : (s.accent || '#75e6f5');
       const [ar, ag, ab] = hexToRgb(accent, [117, 230, 245]);
@@ -1972,9 +1987,12 @@
         }
       }
 
-      styleEl.textContent = rules.join('\n');
+      const nextCss = rules.join('\n');
+      if (styleEl.textContent !== nextCss) {
+        styleEl.textContent = nextCss;
+      }
       if (active) scheduleScan(50);
-      else clearDomMarks();
+      else clearDomMarks(false);
     }
 
     const unsub = store.subscribe((topic) => {
@@ -1983,10 +2001,24 @@
       }
     });
 
+    const scheduleThemeApply = () => {
+      if (destroyed || themeApplyTimer !== null) return;
+      themeApplyTimer = setTimeout(() => {
+        themeApplyTimer = null;
+        if (destroyed) return;
+        if (detectDarkTheme() === lastDetectedDark) return;
+        apply();
+      }, 16);
+    };
+
     const themeObs = new MutationObserver((muts) => {
+      if (destroyed) return;
       for (const m of muts) {
         if (m.attributeName === 'data-agy-we-theme' || m.attributeName === 'style') continue;
-        apply();
+        // Guard against Chromium DOMTokenList.remove() firing class mutations on no-op removals
+        if (detectDarkTheme() !== lastDetectedDark) {
+          scheduleThemeApply();
+        }
         return;
       }
     });
@@ -2148,6 +2180,7 @@
       apply,
       rescanDom: scanAndTagDom,
       destroy() {
+        destroyed = true;
         unsub();
         themeObs.disconnect();
         domObs.disconnect();
@@ -2160,10 +2193,11 @@
         if (scanTimer) clearTimeout(scanTimer);
         if (sidebarReconcileTimer) clearTimeout(sidebarReconcileTimer);
         if (hoverRaf) cancelAnimationFrame(hoverRaf);
+        if (themeApplyTimer !== null) clearTimeout(themeApplyTimer);
         if (overlayNavTimer) clearTimeout(overlayNavTimer);
         clearTimeout(settle1);
         clearTimeout(settle2);
-        clearDomMarks();
+        clearDomMarks(true);
         try { if (focusVeil) focusVeil.remove(); } catch {}
         try { styleEl.remove(); } catch {}
       },

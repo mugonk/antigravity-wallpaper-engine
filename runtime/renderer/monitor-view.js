@@ -2050,10 +2050,16 @@
 
     window.addEventListener('keydown', onKeyDown, true);
 
+    let themeSyncRaf = null;
     if (typeof MutationObserver !== 'undefined' && document.documentElement) {
       themeObs = new MutationObserver(() => {
-        updateNavVisual();
-        if (isOpen) renderOverlay(false);
+        if (destroyed || themeSyncRaf !== null) return;
+        themeSyncRaf = requestAnimationFrame(() => {
+          themeSyncRaf = null;
+          if (destroyed) return;
+          updateNavVisual();
+          if (isOpen) renderOverlay(false);
+        });
       });
       themeObs.observe(document.documentElement, {
         attributes: true,
@@ -2078,11 +2084,11 @@
       if (!destroyed) syncSidebarNav();
     }, 1800);
 
-    setTimeout(() => {
+    const initialDashTimer = setTimeout(() => {
       if (!destroyed && store.getSettings().monitorEnabled !== false) {
         store.loadMonitorDashboard(false).catch(() => {});
       }
-    }, 900);
+    }, 2200);
 
     syncSidebarNav();
 
@@ -2099,6 +2105,11 @@
         destroyed = true;
         close();
         clearInterval(navPollTimer);
+        clearTimeout(initialDashTimer);
+        if (themeSyncRaf !== null) {
+          cancelAnimationFrame(themeSyncRaf);
+          themeSyncRaf = null;
+        }
         if (themeObs) {
           try { themeObs.disconnect(); } catch {}
           themeObs = null;

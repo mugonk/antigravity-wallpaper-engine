@@ -57,40 +57,72 @@
     });
 
     // Self-heal guard: if React or a route change ever removes our nodes from body, re-attach them
-    const keepAliveObs = new MutationObserver(() => {
-      if (!document.body) return;
+    let destroyed = false;
+    let keepAliveRaf = null;
+    let keepAliveTimer = null;
+    const runKeepAlive = () => {
+      keepAliveRaf = null;
+      keepAliveTimer = null;
+      if (destroyed || !document.body) return;
       try { wallpaperLayer.ensureMounted && wallpaperLayer.ensureMounted(); } catch {}
       try { uiPanel.ensureMounted && uiPanel.ensureMounted(); } catch {}
       try { monitorView && monitorView.ensureMounted && monitorView.ensureMounted(); } catch {}
       try { composerStats && composerStats.ensureMounted && composerStats.ensureMounted(); } catch {}
+    };
+    const scheduleKeepAlive = () => {
+      if (destroyed || keepAliveRaf !== null || keepAliveTimer !== null) return;
+      if (typeof requestAnimationFrame === 'function') {
+        keepAliveRaf = requestAnimationFrame(runKeepAlive);
+      } else {
+        keepAliveTimer = setTimeout(runKeepAlive, 16);
+      }
+    };
+    const keepAliveObs = new MutationObserver((muts) => {
+      if (destroyed || !document.body) return;
+      const missingCore =
+        !document.getElementById('agy-we-bg-layer') ||
+        !document.getElementById('agy-we-ui-root') ||
+        !document.getElementById('agy-we-composer-stats-root');
+      if (missingCore) {
+        scheduleKeepAlive();
+        return;
+      }
+      for (const m of muts) {
+        if (m.removedNodes && m.removedNodes.length) {
+          scheduleKeepAlive();
+          return;
+        }
+      }
     });
     if (document.body) {
       keepAliveObs.observe(document.body, { childList: true });
     }
 
-    // Initial async hydration
+    // Initial async hydration: wait for settings + inventory together before emitting 'all'
+    // to prevent a transient active=false flash during startup.
     let updatePollTimer = null;
     Promise.all([
-      store.loadSettings().catch(() => null),
-      store.loadInventory(false).catch(() => null),
-      store.loadPresets().catch(() => null),
-      store.loadUpdateStatus().catch(() => null),
+      store.loadSettings({ silent: true }).catch(() => null),
+      store.loadInventory(false, { silent: true }).catch(() => null),
+      store.loadPresets({ silent: true }).catch(() => null),
     ]).then(() => {
+      if (destroyed) return;
       const s = store.getSettings();
       if (s.fontCustom) {
         store.loadSystemFonts(false).catch(() => {});
       }
       store.emit('all');
+      store.loadUpdateStatus().catch(() => null);
       if (s.autoCheckUpdate !== false) {
         updatePollTimer = setTimeout(() => {
           updatePollTimer = null;
-          store.loadUpdateStatus().catch(() => {});
+          if (!destroyed) store.loadUpdateStatus().catch(() => {});
         }, 12_000);
       }
     });
 
     const api = {
-      version: cfg.version || '1.2.0',
+      version: cfg.version || '1.2.1',
       buildStamp: cfg.buildStamp || '',
       apiBase: cfg.apiBase,
       store,
@@ -111,7 +143,10 @@
       },
       reload: () => Promise.all([store.loadSettings(), store.loadInventory(true), store.loadPresets()]),
       destroy() {
+        destroyed = true;
         if (updatePollTimer) { clearTimeout(updatePollTimer); updatePollTimer = null; }
+        if (keepAliveRaf !== null) { cancelAnimationFrame(keepAliveRaf); keepAliveRaf = null; }
+        if (keepAliveTimer !== null) { clearTimeout(keepAliveTimer); keepAliveTimer = null; }
         try { keepAliveObs.disconnect(); } catch {}
         try { composerStats && composerStats.destroy(); } catch {}
         try { monitorView && monitorView.destroy(); } catch {}

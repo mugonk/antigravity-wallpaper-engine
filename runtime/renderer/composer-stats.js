@@ -1203,10 +1203,29 @@
     window.addEventListener('hashchange', onRouteChange);
     document.addEventListener('visibilitychange', onVisibility);
 
+    let themeSyncRaf = null;
+    let overlaySyncRaf = null;
+    const scheduleThemeSync = () => {
+      if (destroyed || themeSyncRaf !== null) return;
+      themeSyncRaf = requestAnimationFrame(() => {
+        themeSyncRaf = null;
+        if (destroyed) return;
+        applyTheme(false);
+        syncOverlayBlurState();
+        renderBar();
+      });
+    };
+    const scheduleOverlaySync = () => {
+      if (destroyed || overlaySyncRaf !== null) return;
+      overlaySyncRaf = requestAnimationFrame(() => {
+        overlaySyncRaf = null;
+        if (destroyed) return;
+        syncOverlayBlurState();
+      });
+    };
+
     const themeObs = new MutationObserver(() => {
-      applyTheme(false);
-      syncOverlayBlurState();
-      renderBar();
+      scheduleThemeSync();
     });
     themeObs.observe(document.documentElement, {
       attributes: true,
@@ -1215,7 +1234,7 @@
 
     // Instant sync when focus-veil / settings modal / drawer opens or closes
     const overlayWatchObs = new MutationObserver(() => {
-      syncOverlayBlurState();
+      scheduleOverlaySync();
     });
     const attachOverlayWatch = () => {
       for (const id of ['agy-we-focus-veil', 'agy-we-modal', 'agy-we-modal-backdrop', 'agy-we-drawer']) {
@@ -1280,6 +1299,8 @@
         clearInterval(geomTimer);
         if (hoverOpenTimer) clearTimeout(hoverOpenTimer);
         if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
+        if (themeSyncRaf !== null) { cancelAnimationFrame(themeSyncRaf); themeSyncRaf = null; }
+        if (overlaySyncRaf !== null) { cancelAnimationFrame(overlaySyncRaf); overlaySyncRaf = null; }
         unsub();
         themeObs.disconnect();
         try { overlayWatchObs.disconnect(); } catch {}

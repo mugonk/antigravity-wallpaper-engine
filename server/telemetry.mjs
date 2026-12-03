@@ -554,7 +554,7 @@ export function createTelemetryEngine({ conversationDirs = null } = {}) {
       if (!existsSync(sumPath)) continue;
       let db;
       try {
-        db = new _DatabaseSync(sumPath, { readOnly: true });
+        db = new _DatabaseSync(sumPath, { readOnly: true, timeout: 1000 });
         for (const row of db.prepare('SELECT conversation_id, title, preview, step_count, workspace_uris FROM conversation_summaries').all()) {
           if (!row?.conversation_id) continue;
           const id = String(row.conversation_id);
@@ -610,7 +610,7 @@ export function createTelemetryEngine({ conversationDirs = null } = {}) {
 
     let db;
     try {
-      db = new _DatabaseSync(dbPath, { readOnly: true });
+      db = new _DatabaseSync(dbPath, { readOnly: true, timeout: 1000 });
       let genRows = [];
       try {
         genRows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();

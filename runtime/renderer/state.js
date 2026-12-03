@@ -135,7 +135,7 @@
     let updateState = {
       status: 'idle',
       repo: 'mugonk/antigravity-wallpaper-engine',
-      currentVersion: (config && config.version) || '1.2.0',
+      currentVersion: (config && config.version) || '1.2.1',
       latestVersion: '',
       hasUpdate: false,
       releaseTitle: '',
@@ -191,13 +191,13 @@
       return body;
     }
 
-    async function loadSettings() {
+    async function loadSettings(opts = {}) {
       const data = await apiFetch('/wallpaper-engine/settings');
       if (data && data.settings) {
         settings = { ...DEFAULT_STATE, ...data.settings };
         if (settings.startPaused) settings.paused = true;
         runtimeTelemetry.serverOk = true;
-        emit('settings');
+        if (!opts || !opts.silent) emit('settings');
       }
       return settings;
     }
@@ -238,23 +238,23 @@
       }
     }
 
-    async function loadInventory(forceRescan = false) {
+    async function loadInventory(forceRescan = false, opts = {}) {
       const data = forceRescan
         ? await apiFetch('/wallpaper-engine/rescan', { method: 'POST' })
         : await apiFetch('/wallpaper-engine/inventory');
       if (data && typeof data === 'object') {
         inventory = { ...inventory, ...data, loaded: true };
         runtimeTelemetry.serverOk = true;
-        emit('inventory');
+        if (!opts || !opts.silent) emit('inventory');
       }
       return inventory;
     }
 
-    async function loadPresets() {
+    async function loadPresets(opts = {}) {
       const data = await apiFetch('/wallpaper-engine/presets');
       if (data && Array.isArray(data.presets)) {
         presets = data.presets;
-        emit('presets');
+        if (!opts || !opts.silent) emit('presets');
       }
       return presets;
     }
