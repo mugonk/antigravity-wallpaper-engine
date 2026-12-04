@@ -49,7 +49,7 @@ function readPluginVersion() {
     const v = JSON.parse(raw).version;
     if (v) return String(v).trim();
   } catch {}
-  return '1.2.1';
+  return '1.2.2';
 }
 
 const heartbeatState = {

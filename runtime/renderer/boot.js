@@ -122,7 +122,7 @@
     });
 
     const api = {
-      version: cfg.version || '1.2.1',
+      version: cfg.version || '1.2.2',
       buildStamp: cfg.buildStamp || '',
       apiBase: cfg.apiBase,
       store,

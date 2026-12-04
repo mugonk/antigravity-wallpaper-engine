@@ -182,7 +182,57 @@
       'data-agy-we-composer-inner',
       'data-agy-we-composer-dock',
       'data-agy-we-bubble-inner',
+      'data-agy-we-compact-row',
+      'data-agy-we-compact-pill',
     ];
+
+    function isCompactLabelText(txt) {
+      const t = String(txt || '').trim();
+      if (!t || t.length > 40) return false;
+      return /\bcompact(?:ed)?\b|上下文压缩|已压缩|压缩上下文/i.test(t);
+    }
+
+    function tryTagCompactRow(el, rect, vw) {
+      if (!el || el.nodeType !== 1 || isOwnElement(el) || SKIP_SELF_TAGS.has(el.tagName)) return false;
+      if (el.getAttribute('data-agy-we-compact-row') === 'clear') {
+        if (rect.height > 96 || (el.textContent || '').trim().length > 60) {
+          delAttr(el, 'data-agy-we-compact-row');
+          el.querySelectorAll('[data-agy-we-compact-pill]').forEach((p) => delAttr(p, 'data-agy-we-compact-pill'));
+          return false;
+        }
+        return true;
+      }
+      if (rect.width < Math.max(200, vw * 0.22) || rect.height < 18 || rect.height > 88) return false;
+      if (el.closest('header, nav, aside, pre, code, table, dialog, [role="dialog"], [data-agy-we-region="left-sidebar"], [data-agy-we-region="right-sidebar"], [data-agy-we-region="composer"], [data-agy-we-region="composer-nofilter"], [data-agy-we-region="settings-overlay"], [data-agy-we-region="settings-nav"]')) {
+        return false;
+      }
+      if (el.querySelector && el.querySelector('textarea, input, pre, table, img, video')) return false;
+      const txt = (el.textContent || '').trim();
+      if (!isCompactLabelText(txt)) return false;
+
+      const pill = el.querySelector ? el.querySelector('button, [role="button"], a') : null;
+      if (!pill || isOwnElement(pill)) return false;
+      if (!isCompactLabelText(pill.textContent)) return false;
+      const pr = pill.getBoundingClientRect();
+      if (pr.width < 24 || pr.width > 240 || pr.height < 16 || pr.height > 46) return false;
+
+      setAttr(pill, 'data-agy-we-compact-pill', '1');
+      delAttr(pill, 'data-agy-we-compact-row');
+
+      // Dissolve this compact bar and up to 3 square-ish immediate row wrappers (stop before tall chat stream)
+      let cur = el;
+      for (let depth = 0; cur && depth < 4 && cur !== document.body && cur !== document.documentElement; depth += 1, cur = cur.parentElement) {
+        if (isOwnElement(cur) || cur.id === 'root' || cur.id === 'app' || cur.tagName === 'MAIN') break;
+        const cr = cur === el ? rect : cur.getBoundingClientRect();
+        if (cr.height > 92 || cr.width < Math.max(200, vw * 0.22)) break;
+        if ((cur.textContent || '').trim().length > 48) break;
+        if (cur.querySelector && cur.querySelector('textarea, input, pre, table, img, video')) break;
+        setAttr(cur, 'data-agy-we-compact-row', 'clear');
+        delAttr(cur, 'data-agy-we-region');
+        delAttr(cur, 'data-agy-we-shell');
+      }
+      return true;
+    }
 
     function hasGradient(cs) {
       return Boolean(cs && cs.backgroundImage && cs.backgroundImage !== 'none' && cs.backgroundImage.includes('gradient('));
@@ -309,8 +359,9 @@
       }
     }
 
-    function reconcileSidebarRegion(regionEl) {
+    function reconcileSidebarRegion(regionEl, opts = {}) {
       if (!regionEl || !regionEl.isConnected) return;
+      const isSettingsNav = Boolean(opts && opts.isSettingsNav);
       const regionRect = regionEl.getBoundingClientRect();
       if (regionRect.width < 80) return;
 
@@ -395,9 +446,11 @@
         if (sub.hasAttribute('data-agy-we-shell') || sub.hasAttribute('data-agy-we-sticky')) {
           continue;
         }
-        if (sr.width < 70 || sr.height < 14) continue;
+        const minShellW = isSettingsNav ? 40 : 70;
+        const minShellAlpha = isSettingsNav ? 0.03 : 0.08;
+        if (sr.width < minShellW || sr.height < 14) continue;
         const sbg = parseRgba(scs.backgroundColor);
-        const isNeutralFill = (sbg.a > 0.08 && isNeutralColor(sbg.r, sbg.g, sbg.b)) || hasGradient(scs);
+        const isNeutralFill = (sbg.a > minShellAlpha && isNeutralColor(sbg.r, sbg.g, sbg.b)) || hasGradient(scs);
         if (isNeutralFill) {
           toShell.push(sub);
         }
@@ -430,7 +483,7 @@
       scanning = true;
       try {
         if (hasActiveOverlay || onlySettingsNav) {
-          if (lastSettingsNav && lastSettingsNav.isConnected) reconcileSidebarRegion(lastSettingsNav);
+          if (lastSettingsNav && lastSettingsNav.isConnected) reconcileSidebarRegion(lastSettingsNav, { isSettingsNav: true });
         } else {
           if (lastLeftSidebar && lastLeftSidebar.isConnected) reconcileSidebarRegion(lastLeftSidebar);
           if (lastRightSidebar && lastRightSidebar.isConnected) reconcileSidebarRegion(lastRightSidebar);
@@ -452,11 +505,11 @@
           const sr = sib.getBoundingClientRect();
           if (sr.width >= vw * 0.35 && sr.height >= vh * 0.35) {
             const scs = getComputedStyle(sib);
-            if (scs.display !== 'none' && scs.visibility !== 'hidden' && parseFloat(scs.opacity || '1') > 0.05) {
+            if (scs.display !== 'none' && scs.visibility !== 'hidden') {
               const txtLen = (sib.textContent || '').trim().length;
               if (txtLen === 0 && (scs.position === 'fixed' || scs.position === 'absolute')) {
                 backdrops.push(sib);
-              } else if (txtLen > 0) {
+              } else if (txtLen > 0 && parseFloat(scs.opacity || '1') > 0.05) {
                 behind.push(sib);
               }
             }
@@ -467,6 +520,12 @@
       return { behind, backdrops };
     }
 
+    function isExplicitDialogEl(el) {
+      if (!el || el.nodeType !== 1) return false;
+      const role = (el.getAttribute('role') || '').toLowerCase();
+      return el.tagName === 'DIALOG' || role === 'dialog' || role === 'alertdialog' || el.getAttribute('aria-modal') === 'true';
+    }
+
     function unwrapCenteredDialogCard(outerEl, vw, vh) {
       const or = outerEl.getBoundingClientRect();
       const innerBackdrops = [];
@@ -474,7 +533,13 @@
       if (or.width >= vw * 0.92 && or.height >= vh * 0.92) {
         let cur = outerEl;
         for (let depth = 0; depth < 6; depth += 1) {
+          if (cur !== outerEl && isExplicitDialogEl(cur)) {
+            const cr = cur.getBoundingClientRect();
+            const fullVp = cr.width >= vw * 0.96 && cr.height >= vh * 0.96;
+            return { backdropEl: outerEl, innerBackdrops, dialogEl: cur, dialogRect: cr, isFullViewport: fullVp };
+          }
           const visibleChildren = [];
+          const sideColumns = [];
           const emptyFullSibs = [];
           for (const ch of cur.children) {
             if (!ch || ch.nodeType !== 1 || isOwnElement(ch) || PRUNE_TAGS.has(ch.tagName)) continue;
@@ -484,20 +549,34 @@
               emptyFullSibs.push(ch);
             } else if (cr.width >= vw * 0.42 && cr.height >= vh * 0.42 && txtLen > 10) {
               visibleChildren.push({ el: ch, cr });
+            } else if (cr.width >= 100 && cr.height >= vh * 0.35 && txtLen > 0) {
+              sideColumns.push({ el: ch, cr });
             }
           }
-          if (visibleChildren.length === 1) {
+          // Stop before unwrapping split-pane containers (e.g. Settings left nav + right content)
+          if (sideColumns.length > 0 && cur !== outerEl) {
+            break;
+          }
+          if (visibleChildren.length === 1 && sideColumns.length === 0) {
             for (const b of emptyFullSibs) innerBackdrops.push(b);
             const only = visibleChildren[0];
-            if (only.cr.width < vw * 0.92 || only.cr.height < vh * 0.92) {
-              return { backdropEl: outerEl, innerBackdrops, dialogEl: only.el, dialogRect: only.cr, isFullViewport: false };
+            if (isExplicitDialogEl(only.el) || only.cr.width < vw * 0.92 || only.cr.height < vh * 0.92) {
+              const fullVp = only.cr.width >= vw * 0.96 && only.cr.height >= vh * 0.96;
+              return { backdropEl: outerEl, innerBackdrops, dialogEl: only.el, dialogRect: only.cr, isFullViewport: fullVp };
             }
             cur = only.el;
           } else {
             break;
           }
         }
-        return { backdropEl: null, innerBackdrops, dialogEl: cur, dialogRect: cur.getBoundingClientRect(), isFullViewport: true };
+        const curRect = cur.getBoundingClientRect();
+        return {
+          backdropEl: cur !== outerEl ? outerEl : null,
+          innerBackdrops,
+          dialogEl: cur,
+          dialogRect: curRect,
+          isFullViewport: curRect.width >= vw * 0.96 && curRect.height >= vh * 0.96,
+        };
       }
       return { backdropEl: null, innerBackdrops, dialogEl: outerEl, dialogRect: or, isFullViewport: false };
     }
@@ -517,18 +596,17 @@
         const role = (el.getAttribute('role') || '').toLowerCase();
         const isModalAttr = el.tagName === 'DIALOG' || role === 'dialog' || role === 'alertdialog' || el.getAttribute('aria-modal') === 'true';
         const isOpeningState = el.getAttribute('data-state') === 'open';
-        const op = parseFloat(cs.opacity || '1');
-        // Allow frame-0 fade-in modals (opacity: 0 at mount) when explicitly marked as dialog/open!
-        if (op <= 0.05 && !isModalAttr && !isOpeningState) return false;
-        if (cs.pointerEvents === 'none' && !isModalAttr) return false;
-        if ((el.textContent || '').trim().length <= 10) return false;
-
         const z = parseInt(cs.zIndex, 10);
         const p = el.parentElement;
         const isPortalChild = p === document.body || Boolean(p && p.hasAttribute('data-radix-portal'));
         // Strictly fixed high-z / portal or explicit dialog ONLY — never match generic position:absolute chat panes!
         const isLayered = cs.position === 'fixed' && ((Number.isFinite(z) && z >= 10) || isPortalChild);
         if (!isModalAttr && !isLayered) return false;
+        const op = parseFloat(cs.opacity || '1');
+        // Allow frame-0 fade-in modals (opacity: 0 at mount) when marked as dialog/open or fixed layered portal!
+        if (op <= 0.05 && !isModalAttr && !isOpeningState && !isLayered) return false;
+        if (cs.pointerEvents === 'none' && !isModalAttr) return false;
+        if ((el.textContent || '').trim().length <= 10) return false;
         // Never mistake the main chat shell containing the bottom chat composer for a Settings modal
         if (!isModalAttr && el.querySelector && el.querySelector('[data-agy-we-region="composer"], [data-agy-we-region="composer-nofilter"]')) {
           return false;
@@ -707,43 +785,54 @@
       }
     }
 
+    function isTopEdgeChrome(el, rect, vw) {
+      if (!el || isOwnElement(el)) return false;
+      if (rect.top > 76 || rect.height < 16 || rect.height > 64) return false;
+      if (el.closest('[data-agy-we-region="left-sidebar"], [data-agy-we-region="right-sidebar"], [data-agy-we-region="settings-overlay"], [data-agy-we-region="settings-nav"], [data-agy-we-region="modal"], [data-agy-we-region="chat-bubble"], [data-agy-we-region="composer"], [data-agy-we-region="composer-nofilter"]')) {
+        return false;
+      }
+      const isWideTop = rect.width >= vw * 0.28;
+      const isCornerCluster = rect.width >= 24 && rect.width <= 340 && (rect.right >= vw - 48 || rect.left <= 48);
+      return isWideTop || isCornerCluster;
+    }
+
     function cleanOverlaySubtree(roots, dialogEl) {
       if (!roots || !roots.length || !dialogEl || !dialogEl.isConnected) return;
       const or = dialogEl.getBoundingClientRect();
       if (or.width < 120 || or.height < 120) return;
 
-      // Pure Read Pass (hard 2ms budget, max 48 structural nodes)
+      // Pure Read Pass (5ms budget, max 220 structural nodes to prevent tab-switch dark patches)
       const tStart = performance.now();
       const toShell = [];
       let checked = 0;
       for (const root of roots) {
-        if (checked >= 48 || performance.now() - tStart > 2) break;
+        if (checked >= 220 || performance.now() - tStart > 5) break;
         if (!root || !root.isConnected || isOwnElement(root)) continue;
         if (lastSettingsNav && lastSettingsNav.contains(root)) continue;
         const queue = [root];
-        while (queue.length && checked < 48) {
-          if ((checked & 7) === 0 && performance.now() - tStart > 2) break;
+        while (queue.length && checked < 220) {
+          if ((checked & 7) === 0 && performance.now() - tStart > 5) break;
           const sub = queue.shift();
           checked += 1;
           if (!sub || sub.nodeType !== 1 || PRUNE_TAGS.has(sub.tagName) || SKIP_SELF_TAGS.has(sub.tagName) || isOwnElement(sub)) continue;
           if (sub === dialogEl || sub === lastSettingsNav) continue;
           if (sub.getAttribute('data-agy-we-shell') === 'transparent') continue;
           const sr = sub.getBoundingClientRect();
-          if (sr.width >= or.width * 0.42 && sr.height >= 40) {
+          if (sr.width >= or.width * 0.28 && sr.height >= 28) {
             const scs = getComputedStyle(sub);
             const sbg = parseRgba(scs.backgroundColor);
-            if ((sbg.a > 0.08 && isNeutralColor(sbg.r, sbg.g, sbg.b)) || hasGradient(scs)) {
+            if ((sbg.a > 0.04 && isNeutralColor(sbg.r, sbg.g, sbg.b)) || hasGradient(scs)) {
               const btmRad = Math.max(
                 parseFloat(scs.borderBottomLeftRadius || '0'),
                 parseFloat(scs.borderBottomRightRadius || '0')
               );
-              if (sr.height >= or.height * 0.42 || sr.width >= or.width * 0.58 || btmRad < 6 || scs.position === 'sticky') {
+              if (sr.height >= or.height * 0.30 || sr.width >= or.width * 0.45 || btmRad < 6 || scs.position === 'sticky') {
                 toShell.push(sub);
               }
             }
           }
-          if (queue.length + checked < 48 && sub.children) {
-            for (let i = 0; i < sub.children.length && i < 16; i += 1) {
+          if (queue.length + checked < 220 && sub.children) {
+            for (let i = 0; i < sub.children.length && i < 24; i += 1) {
               const ch = sub.children[i];
               if (ch && ch.nodeType === 1 && !PRUNE_TAGS.has(ch.tagName) && !SKIP_SELF_TAGS.has(ch.tagName)) {
                 queue.push(ch);
@@ -761,7 +850,7 @@
     }
 
     function syncSettingsOverlayAndBlur(vw, vh, forceFullClean = false, hintRoots = null) {
-      // Fast-path: if the exact same Settings overlay is still open & visible, avoid re-walking nodes!
+      // Fast-path: if the exact same Settings overlay is still open & visible (with its nav found), avoid re-walking nodes!
       if (!forceFullClean && hasActiveOverlay && activeOverlayDialogEl) {
         if (
           !activeOverlayDialogEl.isConnected ||
@@ -776,7 +865,9 @@
           closeActiveOverlayNow();
           return null;
         }
-        return activeOverlayOuterEl || activeOverlayDialogEl;
+        if ((lastSettingsNav && lastSettingsNav.isConnected) || !hintRoots || !hintRoots.length) {
+          return activeOverlayOuterEl || activeOverlayDialogEl;
+        }
       }
 
       const found = findFullScreenOverlay(vw, vh, hintRoots);
@@ -795,8 +886,8 @@
       const toShell = [];
       const tStart = performance.now();
       const nodes = dialogEl.querySelectorAll('div, aside, nav, section, main, header');
-      for (let i = 0; i < nodes.length && i < 180; i += 1) {
-        if ((i & 15) === 0 && performance.now() - tStart > 3.5) break;
+      for (let i = 0; i < nodes.length && i < 480; i += 1) {
+        if ((i & 15) === 0 && performance.now() - tStart > 6) break;
         const sub = nodes[i];
         if (isOwnElement(sub)) continue;
         if (navEl && navEl.contains(sub)) continue;
@@ -815,15 +906,15 @@
           continue;
         }
 
-        if (sr.width >= or.width * 0.42 && sr.height >= 40) {
+        if (sr.width >= or.width * 0.25 && sr.height >= 28) {
           const scs = getComputedStyle(sub);
           const sbg = parseRgba(scs.backgroundColor);
-          if ((sbg.a > 0.08 && isNeutralColor(sbg.r, sbg.g, sbg.b)) || hasGradient(scs)) {
+          if ((sbg.a > 0.04 && isNeutralColor(sbg.r, sbg.g, sbg.b)) || hasGradient(scs)) {
             const btmRad = Math.max(
               parseFloat(scs.borderBottomLeftRadius || '0'),
               parseFloat(scs.borderBottomRightRadius || '0')
             );
-            if (sr.height >= or.height * 0.45 || sr.width >= or.width * 0.60 || btmRad < 6 || scs.position === 'sticky') {
+            if (sr.height >= or.height * 0.30 || sr.width >= or.width * 0.45 || btmRad < 6 || scs.position === 'sticky') {
               toShell.push(sub);
             }
           }
@@ -882,15 +973,19 @@
         delAttr(sub, 'data-agy-we-region');
       }
 
-      // Defer secondary nav-row polish until AFTER the 240ms entrance animation finishes (zero frame-0 jank!)
-      if (overlayNavTimer) clearTimeout(overlayNavTimer);
-      if (navEl) {
+      // Clean Settings left sidebar inner dark shells SYNCHRONOUSLY before Frame 1 paints (zero black flash!)
+      if (overlayNavTimer) {
+        clearTimeout(overlayNavTimer);
+        overlayNavTimer = null;
+      }
+      if (navEl && navEl.isConnected) {
+        reconcileSidebarRegion(navEl, { isSettingsNav: true });
         overlayNavTimer = setTimeout(() => {
           overlayNavTimer = null;
           if (hasActiveOverlay && lastSettingsNav && lastSettingsNav.isConnected) {
-            reconcileAllSidebars(true);
+            reconcileSidebarRegion(lastSettingsNav, { isSettingsNav: true });
           }
-        }, 260);
+        }, 120);
       }
 
       return outerOverlayEl;
@@ -1063,6 +1158,10 @@
             const insideRoots = addedRoots.filter((r) => r && r.isConnected && activeOverlayDialogEl.contains(r));
             if (insideRoots.length) {
               cleanOverlaySubtree(insideRoots, activeOverlayDialogEl);
+              if (lastSettingsNav && lastSettingsNav.isConnected) {
+                const touchesNav = insideRoots.some((r) => r === lastSettingsNav || lastSettingsNav.contains(r) || r.contains(lastSettingsNav));
+                if (touchesNav) reconcileSidebarRegion(lastSettingsNav, { isSettingsNav: true });
+              }
             }
           }
           const outsideRoots = addedRoots.filter((r) => r && r.isConnected && r !== activeOverlayEl && !activeOverlayEl.contains(r));
@@ -1083,25 +1182,47 @@
           }
         }
 
-        // 2. Immediately strip newly mounted opaque canvas shells, fade bands, and style bubbles before paint
-        // Hard 4ms budget guarantees fastPrePaintClean can NEVER stall or freeze the renderer during heavy streaming!
+        // 2. Immediately strip newly mounted opaque canvas shells, top-edge bars, fade bands, small modals, and style bubbles before paint
+        // Bounded 6ms budget guarantees fastPrePaintClean keeps Frame 0 flash-free without ever stalling the renderer!
         const tStart = performance.now();
-        let budget = 80;
+        let budget = 260;
         for (const root of addedRoots) {
-          if (budget <= 0 || performance.now() - tStart > 4) break;
+          if (budget <= 0 || performance.now() - tStart > 6) break;
           if (!root || !root.isConnected || isOwnElement(root)) continue;
           if (activeOverlayEl && (root === activeOverlayEl || activeOverlayEl.contains(root))) continue;
+          const inComposer = root.closest && root.closest('[data-agy-we-region="composer"], [data-agy-we-region="composer-nofilter"]');
+          if (inComposer && root !== inComposer) {
+            const rRole = (root.getAttribute('role') || '').toLowerCase();
+            if (rRole === 'dialog' || rRole === 'menu' || rRole === 'listbox') {
+              setAttr(root, 'data-agy-we-region', 'modal');
+              delAttr(root, 'data-agy-we-shell');
+            } else {
+              const rcs = getComputedStyle(root);
+              const rbg = parseRgba(rcs.backgroundColor);
+              if ((rbg.a > 0.06 && isNeutralColor(rbg.r, rbg.g, rbg.b)) || hasGradient(rcs)) {
+                setAttr(root, 'data-agy-we-composer-inner', 'clear');
+              }
+            }
+            continue;
+          }
           const inSidebar = Boolean(root.closest && root.closest('[data-agy-we-region="left-sidebar"], [data-agy-we-region="right-sidebar"]'));
           if (inSidebar) continue;
 
           const queue = [root];
           while (queue.length && budget > 0) {
-            if ((budget & 7) === 0 && performance.now() - tStart > 4) break;
+            if ((budget & 7) === 0 && performance.now() - tStart > 6) break;
             const el = queue.shift();
             budget -= 1;
             if (!el || el.nodeType !== 1 || PRUNE_TAGS.has(el.tagName) || isOwnElement(el)) continue;
             if (composerTagged.has(el)) continue;
-          if (activeOverlayEl && (el === activeOverlayEl || activeOverlayEl.contains(el))) continue;
+            if (activeOverlayEl && (el === activeOverlayEl || activeOverlayEl.contains(el))) continue;
+
+            const rRole = (el.getAttribute('role') || '').toLowerCase();
+            if (rRole === 'dialog' || rRole === 'menu' || rRole === 'listbox' || rRole === 'tooltip' || rRole === 'alertdialog') {
+              setAttr(el, 'data-agy-we-region', 'modal');
+              delAttr(el, 'data-agy-we-shell');
+              continue;
+            }
 
             const alreadyRegion = el.getAttribute('data-agy-we-region');
             if (alreadyRegion === 'modal' || alreadyRegion === 'composer' || alreadyRegion === 'composer-nofilter' || alreadyRegion === 'chat-bubble') {
@@ -1111,10 +1232,15 @@
             const rect = el.getBoundingClientRect();
             if (rect.width < 24 || rect.height < 4) continue;
 
+            if (tryTagCompactRow(el, rect, vw)) {
+              continue;
+            }
+
             const isMainCanvas = protectedMainAncestors.has(el);
             const isFullCanvas = isMainCanvas || (rect.width >= vw * 0.55 && rect.height >= vh * 0.45);
             const isLargeArea = rect.width >= vw * 0.28 && rect.height >= vh * 0.25;
             const isWideBand = rect.width >= vw * 0.20 && rect.height >= 4 && rect.height <= 140;
+            const isTopEdge = !s.headerGlass && !isMainCanvas && isTopEdgeChrome(el, rect, vw);
             const isBubbleSize = !isMainCanvas && !isFullCanvas &&
               rect.width >= 40 && rect.width <= vw * 0.74 && rect.height >= 28 && rect.height <= vh * 0.68;
 
@@ -1141,6 +1267,12 @@
               if (isFullCanvas || isLargeArea) {
                 if ((bg.a > 0.01 && isNeutralColor(bg.r, bg.g, bg.b)) || grad) {
                   setAttr(el, 'data-agy-we-shell', 'transparent');
+                  delAttr(el, 'data-agy-we-region');
+                }
+              } else if (isTopEdge) {
+                if ((bg.a > 0.04 && isNeutralColor(bg.r, bg.g, bg.b)) || grad) {
+                  setAttr(el, 'data-agy-we-shell', 'transparent');
+                  setAttr(el, 'data-agy-we-composer-dock', 'clear');
                   delAttr(el, 'data-agy-we-region');
                 }
               } else if (isPageHeaderBand) {
@@ -1275,6 +1407,10 @@
           const rect = el.getBoundingClientRect();
           if (rect.width < 20 || rect.height < 6) continue;
 
+          if (tryTagCompactRow(el, rect, vw)) {
+            continue;
+          }
+
           const ancestorRegion = el.parentElement && el.parentElement.closest('[data-agy-we-region]');
           const ancestorRegionName = ancestorRegion ? ancestorRegion.getAttribute('data-agy-we-region') : '';
           if (
@@ -1301,13 +1437,14 @@
           const isTallLeft = !isFullCanvas && !isMainCanvas && rect.left <= 16 && rect.width >= 150 && rect.width <= Math.min(340, vw * 0.28) && rect.height >= vh * 0.58;
           const isTallRight = !isFullCanvas && !isMainCanvas && rect.right >= vw - 16 && rect.left >= vw * 0.62 && rect.width >= 180 && rect.width <= Math.min(420, vw * 0.34) && rect.height >= vh * 0.58;
           const isTopBar = !isMainCanvas && rect.top <= 48 && rect.width >= vw * 0.35 && rect.height >= 20 && rect.height <= 64;
+          const isTopEdge = !s.headerGlass && !isMainCanvas && !isTallLeft && !isTallRight && isTopEdgeChrome(el, rect, vw);
           const isWideBand = !isTallLeft && !isTallRight && rect.width >= vw * 0.24 && rect.height >= 6 && rect.height <= 140;
           const isHeaderBandSize = !isMainCanvas && !isFullCanvas && !isTallLeft && !isTallRight &&
             rect.width >= vw * 0.35 && rect.height >= 28 && rect.height <= Math.max(260, vh * 0.36);
-          const isBubbleSize = !isMainCanvas && !isFullCanvas && !isTallLeft && !isTallRight && !isTopBar &&
+          const isBubbleSize = !isMainCanvas && !isFullCanvas && !isTallLeft && !isTallRight && !isTopBar && !isTopEdge &&
             rect.width >= 40 && rect.width <= vw * 0.74 && rect.height >= 28 && rect.height <= vh * 0.68;
 
-          if (!isFullCanvas && !isLargeArea && !isTallLeft && !isTallRight && !isTopBar && !isWideBand && !isHeaderBandSize && !isBubbleSize) {
+          if (!isFullCanvas && !isLargeArea && !isTallLeft && !isTallRight && !isTopBar && !isTopEdge && !isWideBand && !isHeaderBandSize && !isBubbleSize) {
             // Never strip tags during transient resize/layout frames unless element became tiny
             if (rect.width < 80 && rect.height < 24) delAttr(el, 'data-agy-we-shell');
             continue;
@@ -1411,6 +1548,10 @@
           if (isFullCanvas) {
             setAttr(el, 'data-agy-we-shell', 'transparent');
             delAttr(el, 'data-agy-we-region');
+          } else if (isTopEdge) {
+            setAttr(el, 'data-agy-we-shell', 'transparent');
+            setAttr(el, 'data-agy-we-composer-dock', 'clear');
+            delAttr(el, 'data-agy-we-region');
           } else if (isTallLeft && (!leftSidebarTagged || leftSidebarTagged === el)) {
             leftSidebarTagged = el;
             setAttr(el, 'data-agy-we-region', 'left-sidebar');
@@ -1449,12 +1590,13 @@
             if (isOwnElement(sub)) continue;
             if (sub.hasAttribute('data-agy-we-shell')) continue;
             const sr = sub.getBoundingClientRect();
-            if (sr.width < 24 || sr.height < 14) continue;
+            if (sr.width < 16 || sr.height < 12) continue;
             const scs = getComputedStyle(sub);
             const sbg = parseRgba(scs.backgroundColor);
-            const isNeutralFill = (sbg.a > 0.08 && isNeutralColor(sbg.r, sbg.g, sbg.b)) || hasGradient(scs);
+            const isNeutralFill = (sbg.a > 0.02 && isNeutralColor(sbg.r, sbg.g, sbg.b)) || hasGradient(scs);
             if (isNeutralFill) {
               setAttr(sub, 'data-agy-we-shell', 'transparent');
+              if (!s.headerGlass) setAttr(sub, 'data-agy-we-composer-dock', 'clear');
             }
           }
         }
@@ -1707,19 +1849,7 @@
             background-color: rgba(${isDark ? '255, 255, 255' : '15, 23, 42'}, ${isDark ? '0.09' : '0.07'}) !important;
             background-image: none !important;
           }
-          /* Settings modal backdrop & surface — aligned 1:1 with #agy-we-modal-backdrop & #agy-we-modal */
-          @keyframes agy-we-settings-pop {
-            from {
-              opacity: 0;
-              scale: 0.97;
-              translate: 0 10px;
-            }
-            to {
-              opacity: 1;
-              scale: 1;
-              translate: 0 0;
-            }
-          }
+          /* Settings modal backdrop & surface — zero scale-keyframe GPU black flash over focus-veil */
           #agy-we-focus-veil {
             position: fixed;
             inset: 0;
@@ -1729,8 +1859,6 @@
             -webkit-backdrop-filter: blur(8px);
             opacity: 0;
             visibility: hidden;
-            will-change: opacity;
-            contain: strict;
             transition: opacity 220ms ease, visibility 0s linear 220ms;
           }
           #agy-we-focus-veil.open {
@@ -1751,13 +1879,12 @@
             background-image: ${isDark
               ? 'linear-gradient(180deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.03) 36%, rgba(255,255,255,0.005) 100%)'
               : 'linear-gradient(180deg, rgba(255,255,255,0.55) 0%, rgba(255,255,255,0.16) 38%, rgba(255,255,255,0.02) 100%)'} !important;
-            backdrop-filter: blur(28px) saturate(170%) brightness(1.03) !important;
-            -webkit-backdrop-filter: blur(28px) saturate(170%) brightness(1.03) !important;
+            backdrop-filter: blur(22px) !important;
+            -webkit-backdrop-filter: blur(22px) !important;
             border-color: ${isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 23, 42, 0.14)'} !important;
             box-shadow: ${isDark
               ? 'inset 0 1px 0 rgba(255,255,255,0.28), 0 28px 80px rgba(0,0,0,0.58)'
               : 'inset 0 1px 0 rgba(255,255,255,0.72), 0 28px 80px rgba(15,23,42,0.18)'} !important;
-            animation: agy-we-settings-pop 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
           }
           html.agy-we-active [data-agy-we-region="settings-nav"] {
             background-color: ${isDark ? 'rgba(2, 8, 18, 0.18)' : 'rgba(255, 255, 255, 0.34)'} !important;
@@ -1863,7 +1990,8 @@
             `);
           } else {
             rules.push(`
-              html.agy-we-active [data-agy-we-region="header"] {
+              html.agy-we-active [data-agy-we-region="header"],
+              html.agy-we-active [role="banner"] {
                 background: transparent !important;
                 background-color: transparent !important;
                 background-image: none !important;
@@ -1916,9 +2044,9 @@
                 border-color: transparent !important;
                 box-shadow: none !important;
               }
-              html.agy-we-active [class*="message" i][class*="card" i],
-              html.agy-we-active [class*="assistant" i][class*="bubble" i],
-              html.agy-we-active [class*="user-message" i],
+              html.agy-we-active [class*="message" i][class*="card" i]:not([data-agy-we-shell="transparent"]):not([data-agy-we-compact-row="clear"]):not([data-agy-we-composer-dock="clear"]),
+              html.agy-we-active [class*="assistant" i][class*="bubble" i]:not([data-agy-we-shell="transparent"]):not([data-agy-we-compact-row="clear"]):not([data-agy-we-composer-dock="clear"]),
+              html.agy-we-active [class*="user-message" i]:not([data-agy-we-shell="transparent"]):not([data-agy-we-compact-row="clear"]):not([data-agy-we-composer-dock="clear"]),
               html.agy-we-active pre:has(code),
               html.agy-we-active .prose table,
               html.agy-we-active .markdown table {
@@ -1934,6 +2062,35 @@
               }
             `);
           }
+
+          rules.push(`
+            html.agy-we-active [data-agy-we-compact-row="clear"],
+            html.agy-we-active [data-agy-we-compact-row="clear"]::before,
+            html.agy-we-active [data-agy-we-compact-row="clear"]::after {
+              background: transparent !important;
+              background-color: transparent !important;
+              background-image: none !important;
+              border-color: transparent !important;
+              box-shadow: none !important;
+              backdrop-filter: none !important;
+              -webkit-backdrop-filter: none !important;
+            }
+            html.agy-we-active [data-agy-we-compact-pill="1"] {
+              background-color: rgba(${gr}, ${gg}, ${gb}, ${Math.min(0.72, bubbleAlpha).toFixed(3)}) !important;
+              background-image: ${sheenGrad} !important;
+              backdrop-filter: ${bdFilterHeader} !important;
+              -webkit-backdrop-filter: ${bdFilterHeader} !important;
+              border: 1px solid rgba(${borderRgb}, ${Math.min(0.28, Math.max(0.14, Number(borderAlpha))).toFixed(3)}) !important;
+              border-radius: 999px !important;
+              box-shadow:
+                inset 0 1px 0 rgba(255,255,255,${rimTop}),
+                0 4px 14px rgba(0,0,0,${isDark ? '0.16' : '0.06'}) !important;
+              transition: background-color 160ms ease, border-color 160ms ease !important;
+            }
+            html.agy-we-active [data-agy-we-compact-pill="1"]:hover {
+              border-color: rgba(${ar}, ${ag}, ${ab}, 0.48) !important;
+            }
+          `);
 
           if (s.modalGlass) {
             rules.push(`
@@ -2024,7 +2181,7 @@
     });
     themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme'] });
 
-    const STRUCTURAL_TAGS = new Set(['DIV', 'MAIN', 'SECTION', 'FORM', 'ARTICLE', 'ASIDE', 'HEADER', 'FOOTER', 'TEXTAREA', 'DIALOG']);
+    const STRUCTURAL_TAGS = new Set(['DIV', 'MAIN', 'SECTION', 'FORM', 'ARTICLE', 'ASIDE', 'HEADER', 'FOOTER', 'NAV', 'TEXTAREA', 'DIALOG']);
     const domObs = new MutationObserver((mutations) => {
       if (scanning) return;
       let needFullScan = false;
@@ -2032,8 +2189,8 @@
       const addedStructural = [];
       for (const m of mutations) {
         if (!m.target || isOwnElement(m.target)) continue;
-        // Skip streaming text/code mutations inside existing bubbles/code blocks/composer (zero work during AI output!)
-        if (m.target.closest && m.target.closest('[data-agy-we-region="chat-bubble"], pre, code, [data-agy-we-region="composer"], [data-agy-we-region="composer-nofilter"]')) {
+        // Skip streaming text/code mutations inside existing bubbles/code blocks & typing inside editable inputs
+        if (m.target.closest && m.target.closest('[data-agy-we-region="chat-bubble"], pre, code, [contenteditable="true"], textarea')) {
           continue;
         }
         if (m.type === 'childList') {
@@ -2049,7 +2206,7 @@
             for (const n of m.addedNodes) {
               if (n && n.nodeType === 1 && !PRUNE_TAGS.has(n.tagName) && !isOwnElement(n)) {
                 needFullScan = true;
-                if (STRUCTURAL_TAGS.has(n.tagName) && addedStructural.length < 12) {
+                if (STRUCTURAL_TAGS.has(n.tagName) && addedStructural.length < 24) {
                   addedStructural.push(n);
                 }
               }
@@ -2071,7 +2228,7 @@
         }
       }
       // Do not schedule heavy full-DOM scans while Settings overlay is open or fading out
-      if (needFullScan && !hasActiveOverlay) scheduleScan(320);
+      if (needFullScan && !hasActiveOverlay) scheduleScan(90);
     });
     if (document.body) {
       // Strictly childList only on document.body (NO attributes observer on body -> zero React class-churn overhead!)

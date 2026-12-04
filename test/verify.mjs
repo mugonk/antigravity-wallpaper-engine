@@ -560,7 +560,7 @@ try {
 <div id="root">boot</div>
 <script>
 window.electronNative = {};
-window.__AGY_WE_CONFIG__ = { apiBase: 'http://127.0.0.1:1', version: '1.2.1', buildStamp: 'verify-11' };
+window.__AGY_WE_CONFIG__ = { apiBase: 'http://127.0.0.1:1', version: '1.2.2', buildStamp: 'verify-11' };
 window.fetch = async (url) => {
   const u = String(url);
   let data = { ok: true };
@@ -590,6 +590,127 @@ setTimeout(() => { document.getElementById('root').textContent = 'BOOT_RESPONSIV
       assert.equal(res.status, 0, `headless Chromium must exit cleanly without hanging (err=${res.error?.code || res.status})`);
       assert.ok((res.stdout || '').includes('BOOT_RESPONSIVE_OK'), 'renderer event loop must stay responsive when wallpaperId is empty');
     }
+  });
+
+  await runTest('12. Compact divider cleanup, transparent top edge & zero-delay Settings overlay', async () => {
+    const { listPresets } = await import('../server/presets.mjs');
+    const agyBuiltins = listPresets().filter((p) => p.builtin && !p.upstream);
+    assert.ok(agyBuiltins.length >= 4, 'must include built-in Antigravity presets');
+    for (const p of agyBuiltins) {
+      assert.equal(p.values.headerGlass, false, `preset ${p.id} must default headerGlass=false`);
+    }
+
+    const { spawnSync } = await import('node:child_process');
+    const { pathToFileURL } = await import('node:url');
+    const chromeCandidates = [
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    ];
+    const chromeExe = chromeCandidates.find((p) => fs.existsSync(p));
+    assert.ok(chromeExe, 'Chromium/Edge must be available for Test 12');
+
+    const bundleUrl = pathToFileURL(path.join(ROOT, 'runtime', 'renderer.bundle.js')).href;
+    const htmlPath = path.join(tmpRoot, 'verify-compact-and-settings-nav.html');
+    fs.writeFileSync(htmlPath, `<!doctype html>
+<html class="dark"><head><meta charset="utf-8"><style>
+body { margin: 0; background: #0d1117; color: #f8fafc; font-family: sans-serif; }
+.top-banner { position: fixed; top: 0; left: 0; right: 0; height: 32px; background: rgb(25, 28, 36); }
+.top-right-box { position: fixed; top: 32px; right: 0; width: 96px; height: 32px; background: rgb(19, 19, 19); }
+.chat-wrap { width: 820px; margin: 72px auto 0; }
+.user-message-compact-row { width: 100%; height: 42px; display: flex; justify-content: flex-end; align-items: center; background: rgb(30, 35, 48); }
+.compact-btn { width: 96px; height: 30px; border-radius: 999px; background: rgb(25, 30, 42); color: #fff; border: 1px solid rgba(255,255,255,0.2); }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.85); z-index: 50; display: flex; align-items: center; justify-content: center; }
+.modal-card { width: 780px; height: 520px; display: flex; border-radius: 16px; background: rgb(22, 24, 30); }
+.modal-nav { width: 220px; height: 520px; background: rgb(18, 18, 22); }
+.modal-nav-inner { width: 200px; height: 400px; background: rgb(14, 14, 18); }
+.modal-body { flex: 1; height: 520px; background: rgb(22, 24, 30); }
+</style></head><body>
+<div id="top-banner" class="top-banner" role="banner">Antigravity</div>
+<div id="top-right-box" class="top-right-box">icons</div>
+<div id="root">
+  <main style="width:1280px;height:720px;background:#111;">
+    <div class="chat-wrap">
+      <div id="compact-row" class="user-message-compact-row">
+        <button id="compact-pill" class="compact-btn" type="button">compact</button>
+      </div>
+    </div>
+  </main>
+</div>
+<pre id="out"></pre>
+<script>
+window.electronNative = {};
+window.__AGY_WE_CONFIG__ = { apiBase: 'http://127.0.0.1:1', version: '1.2.2', buildStamp: 'verify-12' };
+window.fetch = async (url) => {
+  const u = String(url);
+  let data = { ok: true };
+  if (u.includes('/settings')) data = { ok: true, settings: { enabled: true, wallpaperId: 'wp-1', glassEnabled: true, headerGlass: false, chatCardGlass: true } };
+  else if (u.includes('/inventory')) data = { ok: true, total: 1, playlists: [], wallpapers: [{ id: 'wp-1', title: 'Test', type: 'picture', files: [] }] };
+  else if (u.includes('/presets')) data = { ok: true, presets: [] };
+  else if (u.includes('/update/status')) data = { ok: true, update: { status: 'idle', hasUpdate: false } };
+  else if (u.includes('/system-fonts')) data = { ok: true, families: [], builtin: [], builtinMono: [] };
+  else if (u.includes('/telemetry/conversation')) data = { ok: true, metrics: { found: false } };
+  else if (u.includes('/telemetry/dashboard')) data = { ok: true, scannedConversations: 0, totals: { all: {} } };
+  return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => data, text: async () => JSON.stringify(data) };
+};
+setTimeout(() => {
+  const portal = document.createElement('div');
+  portal.className = 'modal-backdrop';
+  portal.setAttribute('data-state', 'open');
+  portal.innerHTML = '<div id="dlg" role="dialog" aria-modal="true" class="modal-card"><div id="snav" class="modal-nav"><div id="snav-inner" class="modal-nav-inner"><button type="button" aria-selected="true">General</button><button type="button">Appearance</button></div></div><div class="modal-body">Settings Content</div></div>';
+  document.body.appendChild(portal);
+  // Check within 20ms (immediately after MutationObserver fastPrePaintClean, zero 260ms flash!)
+  setTimeout(() => {
+    const row = document.getElementById('compact-row');
+    const pill = document.getElementById('compact-pill');
+    const snav = document.getElementById('snav');
+    const snavInner = document.getElementById('snav-inner');
+    const dlg = document.getElementById('dlg');
+    const banner = document.getElementById('top-banner');
+    const rightBox = document.getElementById('top-right-box');
+    document.getElementById('out').textContent = JSON.stringify({
+      compactRowAttr: row.getAttribute('data-agy-we-compact-row'),
+      compactPillAttr: pill.getAttribute('data-agy-we-compact-pill'),
+      compactRowBg: getComputedStyle(row).backgroundColor,
+      topBannerBg: getComputedStyle(banner).backgroundColor,
+      topBannerFilter: getComputedStyle(banner).backdropFilter,
+      topRightBg: getComputedStyle(rightBox).backgroundColor,
+      settingsNavAttr: snav.getAttribute('data-agy-we-region'),
+      settingsNavInnerShell: snavInner.getAttribute('data-agy-we-shell'),
+      settingsNavInnerBg: getComputedStyle(snavInner).backgroundColor,
+      dlgAnim: getComputedStyle(dlg).animationName,
+    });
+  }, 20);
+}, 140);
+</script>
+<script src="${bundleUrl}"></script>
+</body></html>`, 'utf8');
+
+    const profDir = path.join(tmpRoot, 'chrome-prof-12');
+    const res = spawnSync(chromeExe, [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu',
+      `--user-data-dir=${profDir}`,
+      '--virtual-time-budget=900',
+      '--dump-dom',
+      pathToFileURL(htmlPath).href,
+    ], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(res.status, 0, `Test 12 Chromium failed (err=${res.error?.code || res.status})`);
+    const m = /<pre id="out">([\s\S]*?)<\/pre>/.exec(res.stdout || '');
+    assert.ok(m, 'Test 12 output element missing');
+    const parsed = JSON.parse(m[1]);
+    assert.equal(parsed.compactRowAttr, 'clear');
+    assert.equal(parsed.compactPillAttr, '1');
+    assert.equal(parsed.compactRowBg, 'rgba(0, 0, 0, 0)');
+    assert.equal(parsed.topBannerBg, 'rgba(0, 0, 0, 0)');
+    assert.equal(parsed.topBannerFilter, 'none');
+    assert.equal(parsed.topRightBg, 'rgba(0, 0, 0, 0)');
+    assert.equal(parsed.settingsNavAttr, 'settings-nav');
+    assert.equal(parsed.settingsNavInnerShell, 'transparent');
+    assert.equal(parsed.settingsNavInnerBg, 'rgba(0, 0, 0, 0)');
+    assert.equal(parsed.dlgAnim, 'none');
   });
 
   console.log(`\n[verify] ALL ${passed} TESTS PASSED!`);

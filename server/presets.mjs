@@ -135,7 +135,7 @@ const BUILTIN_AGY_PRESETS = [
       glassColorDark: '#0b1120',
       leftSidebarGlass: true,
       rightSidebarGlass: true,
-      headerGlass: true,
+      headerGlass: false,
       composerGlass: true,
       chatCardGlass: true,
       modalGlass: true,
