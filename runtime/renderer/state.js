@@ -135,7 +135,7 @@
     let updateState = {
       status: 'idle',
       repo: 'mugonk/antigravity-wallpaper-engine',
-      currentVersion: (config && config.version) || '1.2.2',
+      currentVersion: (config && config.version) || '1.2.3',
       latestVersion: '',
       hasUpdate: false,
       releaseTitle: '',
@@ -161,6 +161,8 @@
     };
     let saveTimer = null;
     let pendingPatch = {};
+    let patchEpoch = 0;
+    let saveQueue = Promise.resolve();
 
     function emit(topic) {
       for (const fn of listeners) {
@@ -192,8 +194,9 @@
     }
 
     async function loadSettings(opts = {}) {
+      const myEpoch = patchEpoch;
       const data = await apiFetch('/wallpaper-engine/settings');
-      if (data && data.settings) {
+      if (data && data.settings && myEpoch === patchEpoch && !Object.keys(pendingPatch).length) {
         settings = { ...DEFAULT_STATE, ...data.settings };
         if (settings.startPaused) settings.paused = true;
         runtimeTelemetry.serverOk = true;
@@ -205,24 +208,32 @@
     function flushPatch() {
       const patch = pendingPatch;
       pendingPatch = {};
-      if (!Object.keys(patch).length) return Promise.resolve(settings);
-      return apiFetch('/wallpaper-engine/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch),
-      }).then((data) => {
-        if (data && data.settings) {
-          settings = { ...settings, ...data.settings };
-        }
-        return settings;
-      }).catch((err) => {
-        runtimeTelemetry.lastError = String((err && err.message) || err);
-        return settings;
-      });
+      if (!Object.keys(patch).length) return saveQueue.then(() => settings);
+      const myEpoch = patchEpoch;
+      const job = saveQueue.then(() =>
+        apiFetch('/wallpaper-engine/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        })
+          .then((data) => {
+            if (data && data.settings && myEpoch === patchEpoch && !Object.keys(pendingPatch).length) {
+              settings = { ...settings, ...data.settings };
+            }
+            return settings;
+          })
+          .catch((err) => {
+            runtimeTelemetry.lastError = String((err && err.message) || err);
+            return settings;
+          })
+      );
+      saveQueue = job.catch(() => settings);
+      return job;
     }
 
     function updateSettings(patch, immediate = false) {
       if (!patch || typeof patch !== 'object') return;
+      patchEpoch += 1;
       settings = { ...settings, ...patch };
       Object.assign(pendingPatch, patch);
       emit('settings');

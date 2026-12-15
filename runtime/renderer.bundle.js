@@ -140,7 +140,7 @@
     let updateState = {
       status: 'idle',
       repo: 'mugonk/antigravity-wallpaper-engine',
-      currentVersion: (config && config.version) || '1.2.2',
+      currentVersion: (config && config.version) || '1.2.3',
       latestVersion: '',
       hasUpdate: false,
       releaseTitle: '',
@@ -166,6 +166,8 @@
     };
     let saveTimer = null;
     let pendingPatch = {};
+    let patchEpoch = 0;
+    let saveQueue = Promise.resolve();
 
     function emit(topic) {
       for (const fn of listeners) {
@@ -197,8 +199,9 @@
     }
 
     async function loadSettings(opts = {}) {
+      const myEpoch = patchEpoch;
       const data = await apiFetch('/wallpaper-engine/settings');
-      if (data && data.settings) {
+      if (data && data.settings && myEpoch === patchEpoch && !Object.keys(pendingPatch).length) {
         settings = { ...DEFAULT_STATE, ...data.settings };
         if (settings.startPaused) settings.paused = true;
         runtimeTelemetry.serverOk = true;
@@ -210,24 +213,32 @@
     function flushPatch() {
       const patch = pendingPatch;
       pendingPatch = {};
-      if (!Object.keys(patch).length) return Promise.resolve(settings);
-      return apiFetch('/wallpaper-engine/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch),
-      }).then((data) => {
-        if (data && data.settings) {
-          settings = { ...settings, ...data.settings };
-        }
-        return settings;
-      }).catch((err) => {
-        runtimeTelemetry.lastError = String((err && err.message) || err);
-        return settings;
-      });
+      if (!Object.keys(patch).length) return saveQueue.then(() => settings);
+      const myEpoch = patchEpoch;
+      const job = saveQueue.then(() =>
+        apiFetch('/wallpaper-engine/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        })
+          .then((data) => {
+            if (data && data.settings && myEpoch === patchEpoch && !Object.keys(pendingPatch).length) {
+              settings = { ...settings, ...data.settings };
+            }
+            return settings;
+          })
+          .catch((err) => {
+            runtimeTelemetry.lastError = String((err && err.message) || err);
+            return settings;
+          })
+      );
+      saveQueue = job.catch(() => settings);
+      return job;
     }
 
     function updateSettings(patch, immediate = false) {
       if (!patch || typeof patch !== 'object') return;
+      patchEpoch += 1;
       settings = { ...settings, ...patch };
       Object.assign(pendingPatch, patch);
       emit('settings');
@@ -545,8 +556,11 @@
     let currentMediaEl = null;
     let liveIframe = null;
     let liveIframeGen = 0;
+    let renderSeq = 0;
+    let mediaMountTimer = null;
     let liveReadyFallbackTimer = null;
     let posterFadeTimer = null;
+    const pendingCleanupTimers = new Map();
     let slideTimer = null;
     let slideList = [];
     let slideIndex = 0;
@@ -560,6 +574,51 @@
       if (destroyed || !document.body) return;
       if (!root.isConnected) {
         document.body.prepend(root);
+      }
+    }
+
+    function sendLiveCmdTo(targetIframe, method, args = []) {
+      if (!targetIframe || !targetIframe.contentWindow) return;
+      try {
+        targetIframe.contentWindow.postMessage({ __agyWeCmd: true, method, args }, '*');
+      } catch {}
+    }
+
+    function teardownMediaEl(el) {
+      if (!el) return;
+      const t = pendingCleanupTimers.get(el);
+      if (t) {
+        clearTimeout(t);
+        pendingCleanupTimers.delete(el);
+      }
+      try {
+        if (el.tagName === 'IFRAME') {
+          sendLiveCmdTo(el, 'destroy', []);
+          sendLiveCmdTo(el, 'release', []);
+          try { el.src = 'about:blank'; } catch {}
+        } else if (el.tagName === 'VIDEO') {
+          el.pause();
+          el.removeAttribute('src');
+          el.load();
+        }
+        if (el.isConnected) el.remove();
+      } catch {}
+    }
+
+    function clearStageImmediate() {
+      for (const t of pendingCleanupTimers.values()) {
+        clearTimeout(t);
+      }
+      pendingCleanupTimers.clear();
+      const children = Array.from(stage.children || []);
+      for (const ch of children) teardownMediaEl(ch);
+      if (currentMediaEl) {
+        teardownMediaEl(currentMediaEl);
+        currentMediaEl = null;
+      }
+      if (liveIframe) {
+        teardownMediaEl(liveIframe);
+        liveIframe = null;
       }
     }
 
@@ -584,13 +643,14 @@
     }
 
     function sendLiveCmd(method, args = []) {
-      if (!liveIframe || !liveIframe.contentWindow) return;
-      try {
-        liveIframe.contentWindow.postMessage({ __agyWeCmd: true, method, args }, '*');
-      } catch {}
+      sendLiveCmdTo(liveIframe, method, args);
     }
 
     function clearLiveTimers() {
+      if (mediaMountTimer) {
+        clearTimeout(mediaMountTimer);
+        mediaMountTimer = null;
+      }
       if (liveReadyFallbackTimer) {
         clearTimeout(liveReadyFallbackTimer);
         liveReadyFallbackTimer = null;
@@ -608,11 +668,14 @@
       }
       if (!url) {
         poster.style.opacity = '0';
-        poster.style.backgroundImage = '';
+        if (poster.style.backgroundImage) poster.style.backgroundImage = '';
         return;
       }
+      const nextBg = `url("${url}")`;
       poster.style.transition = 'none';
-      poster.style.backgroundImage = `url("${url}")`;
+      if (poster.style.backgroundImage !== nextBg) {
+        poster.style.backgroundImage = nextBg;
+      }
       poster.style.backgroundSize = s.objectFit === 'contain' ? 'contain' : 'cover';
       poster.style.backgroundPosition = `${s.layerPositionX ?? 50}% ${s.layerPositionY ?? 50}%`;
       poster.style.opacity = '1';
@@ -738,12 +801,36 @@
     }
 
     function mountElement(el, s, waitForManualReveal = false) {
+      // Immediately release any previously scheduled outgoing media elements so rapid switching never piles up DOM/decoders
+      for (const [pendingEl, pendingTimer] of Array.from(pendingCleanupTimers.entries())) {
+        if (pendingEl !== el) {
+          clearTimeout(pendingTimer);
+          pendingCleanupTimers.delete(pendingEl);
+          teardownMediaEl(pendingEl);
+        }
+      }
+
       const old = currentMediaEl;
       currentMediaEl = el;
       el.classList.add('agy-we-media');
       const mode = s.switchTransition || 'fade';
       const dur = mode === 'cut' ? 0 : transitionDurationMs(s.switchTransitionSpeed);
       const ease = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+      // Heavy WebGL iframes & video decoders must be torn down immediately (#agy-we-poster bridges visual fade cleanly)
+      if (old && old !== el) {
+        if (old.tagName === 'IFRAME' || old.tagName === 'VIDEO' || dur <= 0) {
+          if (old === liveIframe) liveIframe = null;
+          teardownMediaEl(old);
+        } else {
+          const cleanupDelay = dur + 80;
+          const timer = setTimeout(() => {
+            pendingCleanupTimers.delete(old);
+            teardownMediaEl(old);
+          }, cleanupDelay);
+          pendingCleanupTimers.set(old, timer);
+        }
+      }
 
       if (dur > 0 || waitForManualReveal) {
         const effDur = waitForManualReveal ? Math.max(dur, 520) : dur;
@@ -770,20 +857,6 @@
           requestAnimationFrame(() => requestAnimationFrame(reveal));
           setTimeout(reveal, 90);
         }
-      }
-
-      if (old && old !== el) {
-        const cleanupDelay = (waitForManualReveal ? 900 : dur) + 80;
-        setTimeout(() => {
-          try {
-            if (old.tagName === 'VIDEO') {
-              old.pause();
-              old.removeAttribute('src');
-              old.load();
-            }
-            old.remove();
-          } catch {}
-        }, cleanupDelay);
       }
     }
 
@@ -889,13 +962,12 @@
 
       // Local-only safety guard: refuse non-local/URL wallpaper entries
       if (!s.enabled || !wp || wp.source === 'url' || /^https?:\/\//i.test(String(wp.mediaUrl || ''))) {
+        renderSeq += 1;
         currentItemKey = '';
         clearSlideshow();
         clearLiveTimers();
-        liveIframe = null;
-        stage.innerHTML = '';
+        clearStageImmediate();
         setPoster('', s);
-        currentMediaEl = null;
         store.setTelemetry({ activeMode: 'idle', activeTitle: '', wallpaperFps: 0 });
         applyVisualStyles(s);
         return;
@@ -908,19 +980,22 @@
         return;
       }
 
+      const myRenderSeq = ++renderSeq;
       currentItemKey = itemKey;
       clearSlideshow();
+      clearLiveTimers();
       store.setTelemetry({ activeTitle: wp.title || wp.id });
 
       if (wp.type === 'image') {
         if (wp.slideCount > 1) {
           try {
             const data = await store.apiFetch(`/wallpaper-engine/slides/${encodeURIComponent(wp.token)}`);
+            if (destroyed || myRenderSeq !== renderSeq) return;
             if (data && Array.isArray(data.slides) && data.slides.length > 1) {
               slideList = data.slides.map((x) => store.apiUrl(x.url));
               slideIndex = 0;
-              mountImage(slideList[0], s, 'slideshow');
-              const intervalMs = Math.max(3000, (Number(s.pictureSlideSeconds) || 30) * 1000);
+              mountImage(slideList[0], store.getSettings(), 'slideshow');
+              const intervalMs = Math.max(3000, (Number(store.getSettings().pictureSlideSeconds) || 30) * 1000);
               slideTimer = setInterval(() => {
                 if (computePaused(store.getSettings()).paused || !slideList.length) return;
                 slideIndex = (slideIndex + 1) % slideList.length;
@@ -930,37 +1005,64 @@
             }
           } catch {}
         }
-        mountImage(store.apiUrl(wp.mediaUrl), s, 'image');
+        if (destroyed || myRenderSeq !== renderSeq) return;
+        mountImage(store.apiUrl(wp.mediaUrl), store.getSettings(), 'image');
         return;
       }
 
       if (wp.type === 'video') {
-        mountVideo(
-          store.apiUrl(wp.mediaUrl),
-          s,
-          'video',
-          wp.previewUrl ? store.apiUrl(wp.previewUrl) : null
-        );
+        // Show poster immediately & tear down heavy WebGL/video decoders before debounced mount
+        clearStageImmediate();
+        setPoster(wp.previewUrl ? store.apiUrl(wp.previewUrl) : '', s);
+        store.setTelemetry({ activeMode: 'video', wallpaperFps: 30, liveFallback: false });
+        applyVisualStyles(s);
+        mediaMountTimer = setTimeout(() => {
+          mediaMountTimer = null;
+          if (destroyed || myRenderSeq !== renderSeq) return;
+          const latestS = store.getSettings();
+          mountVideo(
+            store.apiUrl(wp.mediaUrl),
+            latestS,
+            'video',
+            wp.previewUrl ? store.apiUrl(wp.previewUrl) : null
+          );
+        }, 120);
         return;
       }
 
       if (wp.type === 'scene' || wp.type === 'web') {
         if (wantLive && store.getInventory().webwallglAvailable) {
-          mountLiveSceneOrWeb(wp, s);
+          // Tear down previous WebGL/Video context synchronously and show preview poster at 0ms;
+          // debounce heavy WebWallGL scene.pkg download & shader compilation by 120ms so rapid clicking never piles up WebGL contexts!
+          clearStageImmediate();
+          setPoster(wp.previewUrl ? store.apiUrl(wp.previewUrl) : '', s);
+          store.setTelemetry({
+            activeMode: wp.type === 'web' ? 'web-live' : 'scene-live',
+            activeTitle: wp.title || wp.id,
+            liveFallback: false,
+          });
+          applyVisualStyles(s);
+          mediaMountTimer = setTimeout(() => {
+            mediaMountTimer = null;
+            if (destroyed || myRenderSeq !== renderSeq) return;
+            mountLiveSceneOrWeb(wp, store.getSettings());
+          }, 120);
           return;
         }
         if (wp.type === 'scene') {
           try {
             const svUrl = store.apiUrl(`/wallpaper-engine/scene-video/${encodeURIComponent(wp.token)}`);
             const head = await fetch(svUrl, { method: 'HEAD' });
+            if (destroyed || myRenderSeq !== renderSeq) return;
             if (head.ok) {
-              mountVideo(svUrl, s, 'scene-video', wp.previewUrl ? store.apiUrl(wp.previewUrl) : null);
+              mountVideo(svUrl, store.getSettings(), 'scene-video', wp.previewUrl ? store.apiUrl(wp.previewUrl) : null);
               return;
             }
           } catch {}
         }
+        if (destroyed || myRenderSeq !== renderSeq) return;
         if (wp.previewUrl) {
-          mountImage(store.apiUrl(wp.previewUrl), s, 'scene-preview');
+          mountImage(store.apiUrl(wp.previewUrl), store.getSettings(), 'scene-preview');
         }
       }
     }
@@ -1005,6 +1107,7 @@
     function onMessage(ev) {
       const d = ev && ev.data;
       if (!d || typeof d !== 'object' || d.__agyWeEvent !== true) return;
+      if (!liveIframe || !liveIframe.contentWindow || ev.source !== liveIframe.contentWindow) return;
       if (d.type === 'ready') {
         revealLiveIframe();
       } else if (d.type === 'stats') {
@@ -1088,9 +1191,11 @@
       sendLiveCmd,
       destroy() {
         destroyed = true;
+        renderSeq += 1;
         unsub();
         clearSlideshow();
         clearLiveTimers();
+        clearStageImmediate();
         if (rotationTimer) clearInterval(rotationTimer);
         window.removeEventListener('message', onMessage);
         window.removeEventListener('pointermove', onPointerMove);
@@ -1277,6 +1382,9 @@
     let lastSidebarReconcileAt = 0;
     let lastFullScanAt = 0;
     let lastDetectedDark = null;
+    let lastAppliedCss = '';
+    let lastAppliedActive = null;
+    let hasScannedOnce = false;
     let themeApplyTimer = null;
     let destroyed = false;
 
@@ -3258,11 +3366,22 @@
       }
 
       const nextCss = rules.join('\n');
+      const cssChanged = nextCss !== lastAppliedCss;
+      const activeChanged = active !== lastAppliedActive;
+      lastAppliedCss = nextCss;
+      lastAppliedActive = active;
       if (styleEl.textContent !== nextCss) {
         styleEl.textContent = nextCss;
       }
-      if (active) scheduleScan(50);
-      else clearDomMarks(false);
+      if (active) {
+        if (!hasScannedOnce || cssChanged || activeChanged) {
+          hasScannedOnce = true;
+          scheduleScan(50);
+        }
+      } else {
+        hasScannedOnce = false;
+        clearDomMarks(false);
+      }
     }
 
     const unsub = store.subscribe((topic) => {
@@ -8415,13 +8534,20 @@
     attachOverlayWatch();
     setTimeout(attachOverlayWatch, 800);
 
+    let lastSubscribedStatsEnabled = null;
     const unsub = store.subscribe((topic) => {
       if (topic === 'settings' || topic === 'inventory' || topic === 'fonts' || topic === 'all') {
+        const s = store.getSettings();
+        const enabledNow = s.composerStatsEnabled !== false;
+        const enabledChanged = lastSubscribedStatsEnabled !== enabledNow;
+        lastSubscribedStatsEnabled = enabledNow;
         applyTheme(true);
-        if (store.getSettings().composerStatsEnabled === false) {
+        if (!enabledNow) {
           renderBar();
         } else {
-          refreshMetrics(false);
+          if (topic === 'all' || enabledChanged) {
+            refreshMetrics(false);
+          }
           renderBar();
         }
       }
@@ -9134,7 +9260,7 @@
         <div class="agy-we-ext-card">
           <div class="agy-we-ext-card-hdr">
             <span class="agy-we-ext-card-title">版本与 GitHub 在线热更新</span>
-            <span class="agy-we-pill-val">v${escHtml(upd.currentVersion || '1.2.2')}</span>
+            <span class="agy-we-pill-val">v${escHtml(upd.currentVersion || '1.2.3')}</span>
           </div>
           <div class="agy-we-hint">自动检测 GitHub Releases 新版本，支持 SHA-256 校验、原子覆盖、自动回滚与免重启热重载（完整保留用户配置与自定义壁纸）。</div>
           ${switchRow('启动时自动检测新版本', 'autoCheckUpdate', s.autoCheckUpdate !== false)}
@@ -9674,9 +9800,12 @@
     let onlyFavorites = false;
     let activeProps = null;
     let activePropsToken = '';
+    let propsReqSeq = 0;
     let diagLines = [];
     let destroyed = false;
     let skipNextSettingsRender = false;
+    let lastNowBarSig = '';
+    let lastLibraryRenderSig = '';
 
     function ensureMounted() {
       if (destroyed) return;
@@ -10002,14 +10131,39 @@
       const playing = Boolean(s.enabled && wp && !s.paused && !t.pausedEffective);
       const typeText = wp ? (TYPE_LABELS[wp.type] || wp.type) : '未选择';
       const stateText = !wp ? '请从下方选择本地壁纸' : (playing ? `${typeText} · 播放中` : `${typeText} · 已暂停`);
+      const previewSrc = wp && wp.previewUrl ? store.apiUrl(wp.previewUrl) : '';
+      const titleText = wp ? (wp.title || wp.id) : '未选择本地壁纸';
+      const metaText = `${stateText}${t.wallpaperFps ? ` · ${t.wallpaperFps} FPS` : ''}`;
+      const sig = `${titleText}|${metaText}|${playing ? 1 : 0}|${s.paused ? 1 : 0}|${previewSrc}`;
+      if (sig === lastNowBarSig && nowSlot.firstElementChild) return;
+
+      const existing = nowSlot.querySelector('.agy-we-nowbar');
+      if (existing) {
+        const curImg = existing.querySelector('.agy-we-disc img');
+        const curPreview = curImg ? (curImg.getAttribute('data-src') || '') : '';
+        if (curPreview === previewSrc) {
+          const disc = existing.querySelector('.agy-we-disc');
+          const titleEl = existing.querySelector('.agy-we-now-title');
+          const metaEl = existing.querySelector('.agy-we-now-meta');
+          const pauseBtn = existing.querySelector('[data-now-act="toggle-pause"]');
+          if (disc) disc.classList.toggle('playing', playing);
+          if (titleEl) titleEl.textContent = titleText;
+          if (metaEl) metaEl.textContent = metaText;
+          if (pauseBtn) pauseBtn.textContent = s.paused ? '继续' : '暂停';
+          lastNowBarSig = sig;
+          return;
+        }
+      }
+
+      lastNowBarSig = sig;
       nowSlot.innerHTML = `
         <div class="agy-we-nowbar">
           <div class="agy-we-disc ${playing ? 'playing' : ''}">
-            ${wp && wp.previewUrl ? `<img src="${escHtml(store.apiUrl(wp.previewUrl))}" alt="" />` : ''}
+            ${previewSrc ? `<img data-src="${escHtml(previewSrc)}" src="${escHtml(previewSrc)}" alt="" />` : ''}
           </div>
           <div class="agy-we-now-info">
-            <div class="agy-we-now-title">${escHtml(wp ? (wp.title || wp.id) : '未选择本地壁纸')}</div>
-            <div class="agy-we-now-meta">${escHtml(stateText)}${t.wallpaperFps ? ` · ${t.wallpaperFps} FPS` : ''}</div>
+            <div class="agy-we-now-title">${escHtml(titleText)}</div>
+            <div class="agy-we-now-meta">${escHtml(metaText)}</div>
           </div>
           <div class="agy-we-now-actions">
             <button type="button" class="agy-we-btn" data-now-act="toggle-pause">${s.paused ? '继续' : '暂停'}</button>
@@ -10415,14 +10569,29 @@
         card.addEventListener('click', (ev) => {
           if (ev.target.closest('button')) return;
           const id = card.dataset.selectWp;
+          if (!id) return;
           store.updateSettings({ enabled: true, wallpaperId: id }, true);
           const wp = (store.getInventory().wallpapers || []).find((w) => w.id === id);
           if (wp && (wp.type === 'scene' || wp.type === 'web')) {
+            const myReq = ++propsReqSeq;
             store.loadProps(wp.token).then((d) => {
+              if (destroyed || myReq !== propsReqSeq) return;
+              const curWp = store.getActiveWallpaper();
+              if (!curWp || curWp.id !== id) return;
+              const nextProps = (d && d.props) || [];
+              const prevHadProps = Array.isArray(activeProps) && activeProps.some((p) => !p.hidden && p.type !== 'text' && p.type !== 'group');
+              const nextHasProps = Array.isArray(nextProps) && nextProps.some((p) => !p.hidden && p.type !== 'text' && p.type !== 'group');
               activePropsToken = wp.token;
-              activeProps = (d && d.props) || [];
-              if (isOpen && activeTab === 'library') renderBody();
+              activeProps = nextProps;
+              if ((prevHadProps || nextHasProps) && isOpen && activeTab === 'library') {
+                lastLibraryRenderSig = '';
+                renderBody();
+              }
             }).catch(() => {});
+          } else if (activeProps && activeProps.length) {
+            propsReqSeq += 1;
+            activeProps = null;
+            activePropsToken = '';
           }
         });
       });
@@ -10572,11 +10741,46 @@
       });
     }
 
+    function updateLibraryInPlace(s) {
+      const inv = store.getInventory();
+      const propsKey = (activeProps && activeProps.some((p) => !p.hidden && p.type !== 'text' && p.type !== 'group')) ? activePropsToken : '';
+      const libSig = [
+        activeTab,
+        viewMode,
+        searchQuery.trim(),
+        onlyFavorites ? 1 : 0,
+        inv.total || 0,
+        (s.typeFilter || []).join(','),
+        (s.hiddenIds || []).length,
+        s.videoVolume,
+        s.videoAudioEnabled ? 1 : 0,
+        propsKey,
+      ].join('|');
+      if (activeTab !== 'library' || libSig !== lastLibraryRenderSig || !bodyEl.querySelector('[data-select-wp]')) {
+        lastLibraryRenderSig = activeTab === 'library' ? libSig : '';
+        return false;
+      }
+      const favSet = new Set(s.favoriteIds || []);
+      bodyEl.querySelectorAll('[data-select-wp]').forEach((el) => {
+        el.classList.toggle('active', el.dataset.selectWp === s.wallpaperId);
+      });
+      if (!onlyFavorites) {
+        bodyEl.querySelectorAll('[data-fav-wp]').forEach((btn) => {
+          const isFav = favSet.has(btn.dataset.favWp);
+          btn.classList.toggle('fav', isFav);
+          btn.textContent = isFav ? '★' : '☆';
+        });
+        return true;
+      }
+      return false;
+    }
+
     function renderBody() {
       applyRopeState();
       if (!isOpen) return;
       const s = store.getSettings();
       renderNowBar(s);
+      if (updateLibraryInPlace(s)) return;
       if (activeTab === 'library') bodyEl.innerHTML = renderLibraryTab(s);
       else if (activeTab === 'glass') bodyEl.innerHTML = renderGlassTab(s);
       else if (activeTab === 'playback') bodyEl.innerHTML = renderPlaybackTab(s);
@@ -10602,6 +10806,7 @@
         if (isOpen) renderNowBar(store.getSettings());
         return;
       }
+      if (topic === 'inventory' || topic === 'all') lastLibraryRenderSig = '';
       applyRopeState();
       if (isOpen && !(topic === 'settings' && skipNextSettingsRender)) renderBody();
     });
@@ -10754,7 +10959,7 @@
     });
 
     const api = {
-      version: cfg.version || '1.2.2',
+      version: cfg.version || '1.2.3',
       buildStamp: cfg.buildStamp || '',
       apiBase: cfg.apiBase,
       store,

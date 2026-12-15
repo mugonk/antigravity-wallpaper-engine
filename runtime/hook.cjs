@@ -49,7 +49,7 @@ function readPluginVersion() {
     const v = JSON.parse(raw).version;
     if (v) return String(v).trim();
   } catch {}
-  return '1.2.2';
+  return '1.2.3';
 }
 
 const heartbeatState = {
@@ -467,6 +467,36 @@ electron.app.whenReady().then(() => {
 }).catch(() => {});
 
 // 4. Clean shutdown + auto-update survival guard
+function resolveNodeBinary() {
+  const candidates = [];
+  if (process.platform === 'win32') {
+    if (process.env.ProgramFiles) {
+      candidates.push(path.join(process.env.ProgramFiles, 'nodejs', 'node.exe'));
+    }
+    if (process.env['ProgramFiles(x86)']) {
+      candidates.push(path.join(process.env['ProgramFiles(x86)'], 'nodejs', 'node.exe'));
+    }
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'nodejs', 'node.exe'));
+    }
+    for (const dir of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      candidates.push(path.join(dir, 'node.exe'));
+    }
+  } else {
+    for (const dir of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+      candidates.push(path.join(dir, 'node'));
+    }
+  }
+  for (const p of candidates) {
+    try {
+      if (p && fs.existsSync(p) && fs.statSync(p).isFile()) {
+        return { execPath: p, isElectronFallback: false };
+      }
+    } catch {}
+  }
+  return { execPath: process.execPath, isElectronFallback: true };
+}
+
 let guardSpawned = false;
 electron.app.on('before-quit', () => {
   if (serverChild) {
@@ -483,11 +513,20 @@ electron.app.on('before-quit', () => {
     const hasPendingUpdate = fs.existsSync(updaterDir) && fs.readdirSync(updaterDir).length > 0;
     if (hasPendingUpdate && fs.existsSync(POST_UPDATE_SCRIPT)) {
       guardSpawned = true;
-      const child = spawn(process.execPath, [POST_UPDATE_SCRIPT], {
+      const runtime = resolveNodeBinary();
+      const childEnv = Object.assign({}, process.env);
+      if (runtime.isElectronFallback) {
+        childEnv.ELECTRON_RUN_AS_NODE = '1';
+        childEnv.AGY_GUARD_SELF_IS_ELECTRON = '1';
+      } else {
+        delete childEnv.ELECTRON_RUN_AS_NODE;
+        delete childEnv.AGY_GUARD_SELF_IS_ELECTRON;
+      }
+      const child = spawn(runtime.execPath, [POST_UPDATE_SCRIPT], {
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
-        env: Object.assign({}, process.env, { ELECTRON_RUN_AS_NODE: '1' }),
+        env: childEnv,
       });
       child.unref();
     }

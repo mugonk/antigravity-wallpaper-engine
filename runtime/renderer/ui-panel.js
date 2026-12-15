@@ -82,9 +82,12 @@
     let onlyFavorites = false;
     let activeProps = null;
     let activePropsToken = '';
+    let propsReqSeq = 0;
     let diagLines = [];
     let destroyed = false;
     let skipNextSettingsRender = false;
+    let lastNowBarSig = '';
+    let lastLibraryRenderSig = '';
 
     function ensureMounted() {
       if (destroyed) return;
@@ -410,14 +413,39 @@
       const playing = Boolean(s.enabled && wp && !s.paused && !t.pausedEffective);
       const typeText = wp ? (TYPE_LABELS[wp.type] || wp.type) : '未选择';
       const stateText = !wp ? '请从下方选择本地壁纸' : (playing ? `${typeText} · 播放中` : `${typeText} · 已暂停`);
+      const previewSrc = wp && wp.previewUrl ? store.apiUrl(wp.previewUrl) : '';
+      const titleText = wp ? (wp.title || wp.id) : '未选择本地壁纸';
+      const metaText = `${stateText}${t.wallpaperFps ? ` · ${t.wallpaperFps} FPS` : ''}`;
+      const sig = `${titleText}|${metaText}|${playing ? 1 : 0}|${s.paused ? 1 : 0}|${previewSrc}`;
+      if (sig === lastNowBarSig && nowSlot.firstElementChild) return;
+
+      const existing = nowSlot.querySelector('.agy-we-nowbar');
+      if (existing) {
+        const curImg = existing.querySelector('.agy-we-disc img');
+        const curPreview = curImg ? (curImg.getAttribute('data-src') || '') : '';
+        if (curPreview === previewSrc) {
+          const disc = existing.querySelector('.agy-we-disc');
+          const titleEl = existing.querySelector('.agy-we-now-title');
+          const metaEl = existing.querySelector('.agy-we-now-meta');
+          const pauseBtn = existing.querySelector('[data-now-act="toggle-pause"]');
+          if (disc) disc.classList.toggle('playing', playing);
+          if (titleEl) titleEl.textContent = titleText;
+          if (metaEl) metaEl.textContent = metaText;
+          if (pauseBtn) pauseBtn.textContent = s.paused ? '继续' : '暂停';
+          lastNowBarSig = sig;
+          return;
+        }
+      }
+
+      lastNowBarSig = sig;
       nowSlot.innerHTML = `
         <div class="agy-we-nowbar">
           <div class="agy-we-disc ${playing ? 'playing' : ''}">
-            ${wp && wp.previewUrl ? `<img src="${escHtml(store.apiUrl(wp.previewUrl))}" alt="" />` : ''}
+            ${previewSrc ? `<img data-src="${escHtml(previewSrc)}" src="${escHtml(previewSrc)}" alt="" />` : ''}
           </div>
           <div class="agy-we-now-info">
-            <div class="agy-we-now-title">${escHtml(wp ? (wp.title || wp.id) : '未选择本地壁纸')}</div>
-            <div class="agy-we-now-meta">${escHtml(stateText)}${t.wallpaperFps ? ` · ${t.wallpaperFps} FPS` : ''}</div>
+            <div class="agy-we-now-title">${escHtml(titleText)}</div>
+            <div class="agy-we-now-meta">${escHtml(metaText)}</div>
           </div>
           <div class="agy-we-now-actions">
             <button type="button" class="agy-we-btn" data-now-act="toggle-pause">${s.paused ? '继续' : '暂停'}</button>
@@ -823,14 +851,29 @@
         card.addEventListener('click', (ev) => {
           if (ev.target.closest('button')) return;
           const id = card.dataset.selectWp;
+          if (!id) return;
           store.updateSettings({ enabled: true, wallpaperId: id }, true);
           const wp = (store.getInventory().wallpapers || []).find((w) => w.id === id);
           if (wp && (wp.type === 'scene' || wp.type === 'web')) {
+            const myReq = ++propsReqSeq;
             store.loadProps(wp.token).then((d) => {
+              if (destroyed || myReq !== propsReqSeq) return;
+              const curWp = store.getActiveWallpaper();
+              if (!curWp || curWp.id !== id) return;
+              const nextProps = (d && d.props) || [];
+              const prevHadProps = Array.isArray(activeProps) && activeProps.some((p) => !p.hidden && p.type !== 'text' && p.type !== 'group');
+              const nextHasProps = Array.isArray(nextProps) && nextProps.some((p) => !p.hidden && p.type !== 'text' && p.type !== 'group');
               activePropsToken = wp.token;
-              activeProps = (d && d.props) || [];
-              if (isOpen && activeTab === 'library') renderBody();
+              activeProps = nextProps;
+              if ((prevHadProps || nextHasProps) && isOpen && activeTab === 'library') {
+                lastLibraryRenderSig = '';
+                renderBody();
+              }
             }).catch(() => {});
+          } else if (activeProps && activeProps.length) {
+            propsReqSeq += 1;
+            activeProps = null;
+            activePropsToken = '';
           }
         });
       });
@@ -980,11 +1023,46 @@
       });
     }
 
+    function updateLibraryInPlace(s) {
+      const inv = store.getInventory();
+      const propsKey = (activeProps && activeProps.some((p) => !p.hidden && p.type !== 'text' && p.type !== 'group')) ? activePropsToken : '';
+      const libSig = [
+        activeTab,
+        viewMode,
+        searchQuery.trim(),
+        onlyFavorites ? 1 : 0,
+        inv.total || 0,
+        (s.typeFilter || []).join(','),
+        (s.hiddenIds || []).length,
+        s.videoVolume,
+        s.videoAudioEnabled ? 1 : 0,
+        propsKey,
+      ].join('|');
+      if (activeTab !== 'library' || libSig !== lastLibraryRenderSig || !bodyEl.querySelector('[data-select-wp]')) {
+        lastLibraryRenderSig = activeTab === 'library' ? libSig : '';
+        return false;
+      }
+      const favSet = new Set(s.favoriteIds || []);
+      bodyEl.querySelectorAll('[data-select-wp]').forEach((el) => {
+        el.classList.toggle('active', el.dataset.selectWp === s.wallpaperId);
+      });
+      if (!onlyFavorites) {
+        bodyEl.querySelectorAll('[data-fav-wp]').forEach((btn) => {
+          const isFav = favSet.has(btn.dataset.favWp);
+          btn.classList.toggle('fav', isFav);
+          btn.textContent = isFav ? '★' : '☆';
+        });
+        return true;
+      }
+      return false;
+    }
+
     function renderBody() {
       applyRopeState();
       if (!isOpen) return;
       const s = store.getSettings();
       renderNowBar(s);
+      if (updateLibraryInPlace(s)) return;
       if (activeTab === 'library') bodyEl.innerHTML = renderLibraryTab(s);
       else if (activeTab === 'glass') bodyEl.innerHTML = renderGlassTab(s);
       else if (activeTab === 'playback') bodyEl.innerHTML = renderPlaybackTab(s);
@@ -1010,6 +1088,7 @@
         if (isOpen) renderNowBar(store.getSettings());
         return;
       }
+      if (topic === 'inventory' || topic === 'all') lastLibraryRenderSig = '';
       applyRopeState();
       if (isOpen && !(topic === 'settings' && skipNextSettingsRender)) renderBody();
     });

@@ -41,8 +41,11 @@
     let currentMediaEl = null;
     let liveIframe = null;
     let liveIframeGen = 0;
+    let renderSeq = 0;
+    let mediaMountTimer = null;
     let liveReadyFallbackTimer = null;
     let posterFadeTimer = null;
+    const pendingCleanupTimers = new Map();
     let slideTimer = null;
     let slideList = [];
     let slideIndex = 0;
@@ -56,6 +59,51 @@
       if (destroyed || !document.body) return;
       if (!root.isConnected) {
         document.body.prepend(root);
+      }
+    }
+
+    function sendLiveCmdTo(targetIframe, method, args = []) {
+      if (!targetIframe || !targetIframe.contentWindow) return;
+      try {
+        targetIframe.contentWindow.postMessage({ __agyWeCmd: true, method, args }, '*');
+      } catch {}
+    }
+
+    function teardownMediaEl(el) {
+      if (!el) return;
+      const t = pendingCleanupTimers.get(el);
+      if (t) {
+        clearTimeout(t);
+        pendingCleanupTimers.delete(el);
+      }
+      try {
+        if (el.tagName === 'IFRAME') {
+          sendLiveCmdTo(el, 'destroy', []);
+          sendLiveCmdTo(el, 'release', []);
+          try { el.src = 'about:blank'; } catch {}
+        } else if (el.tagName === 'VIDEO') {
+          el.pause();
+          el.removeAttribute('src');
+          el.load();
+        }
+        if (el.isConnected) el.remove();
+      } catch {}
+    }
+
+    function clearStageImmediate() {
+      for (const t of pendingCleanupTimers.values()) {
+        clearTimeout(t);
+      }
+      pendingCleanupTimers.clear();
+      const children = Array.from(stage.children || []);
+      for (const ch of children) teardownMediaEl(ch);
+      if (currentMediaEl) {
+        teardownMediaEl(currentMediaEl);
+        currentMediaEl = null;
+      }
+      if (liveIframe) {
+        teardownMediaEl(liveIframe);
+        liveIframe = null;
       }
     }
 
@@ -80,13 +128,14 @@
     }
 
     function sendLiveCmd(method, args = []) {
-      if (!liveIframe || !liveIframe.contentWindow) return;
-      try {
-        liveIframe.contentWindow.postMessage({ __agyWeCmd: true, method, args }, '*');
-      } catch {}
+      sendLiveCmdTo(liveIframe, method, args);
     }
 
     function clearLiveTimers() {
+      if (mediaMountTimer) {
+        clearTimeout(mediaMountTimer);
+        mediaMountTimer = null;
+      }
       if (liveReadyFallbackTimer) {
         clearTimeout(liveReadyFallbackTimer);
         liveReadyFallbackTimer = null;
@@ -104,11 +153,14 @@
       }
       if (!url) {
         poster.style.opacity = '0';
-        poster.style.backgroundImage = '';
+        if (poster.style.backgroundImage) poster.style.backgroundImage = '';
         return;
       }
+      const nextBg = `url("${url}")`;
       poster.style.transition = 'none';
-      poster.style.backgroundImage = `url("${url}")`;
+      if (poster.style.backgroundImage !== nextBg) {
+        poster.style.backgroundImage = nextBg;
+      }
       poster.style.backgroundSize = s.objectFit === 'contain' ? 'contain' : 'cover';
       poster.style.backgroundPosition = `${s.layerPositionX ?? 50}% ${s.layerPositionY ?? 50}%`;
       poster.style.opacity = '1';
@@ -234,12 +286,36 @@
     }
 
     function mountElement(el, s, waitForManualReveal = false) {
+      // Immediately release any previously scheduled outgoing media elements so rapid switching never piles up DOM/decoders
+      for (const [pendingEl, pendingTimer] of Array.from(pendingCleanupTimers.entries())) {
+        if (pendingEl !== el) {
+          clearTimeout(pendingTimer);
+          pendingCleanupTimers.delete(pendingEl);
+          teardownMediaEl(pendingEl);
+        }
+      }
+
       const old = currentMediaEl;
       currentMediaEl = el;
       el.classList.add('agy-we-media');
       const mode = s.switchTransition || 'fade';
       const dur = mode === 'cut' ? 0 : transitionDurationMs(s.switchTransitionSpeed);
       const ease = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+      // Heavy WebGL iframes & video decoders must be torn down immediately (#agy-we-poster bridges visual fade cleanly)
+      if (old && old !== el) {
+        if (old.tagName === 'IFRAME' || old.tagName === 'VIDEO' || dur <= 0) {
+          if (old === liveIframe) liveIframe = null;
+          teardownMediaEl(old);
+        } else {
+          const cleanupDelay = dur + 80;
+          const timer = setTimeout(() => {
+            pendingCleanupTimers.delete(old);
+            teardownMediaEl(old);
+          }, cleanupDelay);
+          pendingCleanupTimers.set(old, timer);
+        }
+      }
 
       if (dur > 0 || waitForManualReveal) {
         const effDur = waitForManualReveal ? Math.max(dur, 520) : dur;
@@ -266,20 +342,6 @@
           requestAnimationFrame(() => requestAnimationFrame(reveal));
           setTimeout(reveal, 90);
         }
-      }
-
-      if (old && old !== el) {
-        const cleanupDelay = (waitForManualReveal ? 900 : dur) + 80;
-        setTimeout(() => {
-          try {
-            if (old.tagName === 'VIDEO') {
-              old.pause();
-              old.removeAttribute('src');
-              old.load();
-            }
-            old.remove();
-          } catch {}
-        }, cleanupDelay);
       }
     }
 
@@ -385,13 +447,12 @@
 
       // Local-only safety guard: refuse non-local/URL wallpaper entries
       if (!s.enabled || !wp || wp.source === 'url' || /^https?:\/\//i.test(String(wp.mediaUrl || ''))) {
+        renderSeq += 1;
         currentItemKey = '';
         clearSlideshow();
         clearLiveTimers();
-        liveIframe = null;
-        stage.innerHTML = '';
+        clearStageImmediate();
         setPoster('', s);
-        currentMediaEl = null;
         store.setTelemetry({ activeMode: 'idle', activeTitle: '', wallpaperFps: 0 });
         applyVisualStyles(s);
         return;
@@ -404,19 +465,22 @@
         return;
       }
 
+      const myRenderSeq = ++renderSeq;
       currentItemKey = itemKey;
       clearSlideshow();
+      clearLiveTimers();
       store.setTelemetry({ activeTitle: wp.title || wp.id });
 
       if (wp.type === 'image') {
         if (wp.slideCount > 1) {
           try {
             const data = await store.apiFetch(`/wallpaper-engine/slides/${encodeURIComponent(wp.token)}`);
+            if (destroyed || myRenderSeq !== renderSeq) return;
             if (data && Array.isArray(data.slides) && data.slides.length > 1) {
               slideList = data.slides.map((x) => store.apiUrl(x.url));
               slideIndex = 0;
-              mountImage(slideList[0], s, 'slideshow');
-              const intervalMs = Math.max(3000, (Number(s.pictureSlideSeconds) || 30) * 1000);
+              mountImage(slideList[0], store.getSettings(), 'slideshow');
+              const intervalMs = Math.max(3000, (Number(store.getSettings().pictureSlideSeconds) || 30) * 1000);
               slideTimer = setInterval(() => {
                 if (computePaused(store.getSettings()).paused || !slideList.length) return;
                 slideIndex = (slideIndex + 1) % slideList.length;
@@ -426,37 +490,64 @@
             }
           } catch {}
         }
-        mountImage(store.apiUrl(wp.mediaUrl), s, 'image');
+        if (destroyed || myRenderSeq !== renderSeq) return;
+        mountImage(store.apiUrl(wp.mediaUrl), store.getSettings(), 'image');
         return;
       }
 
       if (wp.type === 'video') {
-        mountVideo(
-          store.apiUrl(wp.mediaUrl),
-          s,
-          'video',
-          wp.previewUrl ? store.apiUrl(wp.previewUrl) : null
-        );
+        // Show poster immediately & tear down heavy WebGL/video decoders before debounced mount
+        clearStageImmediate();
+        setPoster(wp.previewUrl ? store.apiUrl(wp.previewUrl) : '', s);
+        store.setTelemetry({ activeMode: 'video', wallpaperFps: 30, liveFallback: false });
+        applyVisualStyles(s);
+        mediaMountTimer = setTimeout(() => {
+          mediaMountTimer = null;
+          if (destroyed || myRenderSeq !== renderSeq) return;
+          const latestS = store.getSettings();
+          mountVideo(
+            store.apiUrl(wp.mediaUrl),
+            latestS,
+            'video',
+            wp.previewUrl ? store.apiUrl(wp.previewUrl) : null
+          );
+        }, 120);
         return;
       }
 
       if (wp.type === 'scene' || wp.type === 'web') {
         if (wantLive && store.getInventory().webwallglAvailable) {
-          mountLiveSceneOrWeb(wp, s);
+          // Tear down previous WebGL/Video context synchronously and show preview poster at 0ms;
+          // debounce heavy WebWallGL scene.pkg download & shader compilation by 120ms so rapid clicking never piles up WebGL contexts!
+          clearStageImmediate();
+          setPoster(wp.previewUrl ? store.apiUrl(wp.previewUrl) : '', s);
+          store.setTelemetry({
+            activeMode: wp.type === 'web' ? 'web-live' : 'scene-live',
+            activeTitle: wp.title || wp.id,
+            liveFallback: false,
+          });
+          applyVisualStyles(s);
+          mediaMountTimer = setTimeout(() => {
+            mediaMountTimer = null;
+            if (destroyed || myRenderSeq !== renderSeq) return;
+            mountLiveSceneOrWeb(wp, store.getSettings());
+          }, 120);
           return;
         }
         if (wp.type === 'scene') {
           try {
             const svUrl = store.apiUrl(`/wallpaper-engine/scene-video/${encodeURIComponent(wp.token)}`);
             const head = await fetch(svUrl, { method: 'HEAD' });
+            if (destroyed || myRenderSeq !== renderSeq) return;
             if (head.ok) {
-              mountVideo(svUrl, s, 'scene-video', wp.previewUrl ? store.apiUrl(wp.previewUrl) : null);
+              mountVideo(svUrl, store.getSettings(), 'scene-video', wp.previewUrl ? store.apiUrl(wp.previewUrl) : null);
               return;
             }
           } catch {}
         }
+        if (destroyed || myRenderSeq !== renderSeq) return;
         if (wp.previewUrl) {
-          mountImage(store.apiUrl(wp.previewUrl), s, 'scene-preview');
+          mountImage(store.apiUrl(wp.previewUrl), store.getSettings(), 'scene-preview');
         }
       }
     }
@@ -501,6 +592,7 @@
     function onMessage(ev) {
       const d = ev && ev.data;
       if (!d || typeof d !== 'object' || d.__agyWeEvent !== true) return;
+      if (!liveIframe || !liveIframe.contentWindow || ev.source !== liveIframe.contentWindow) return;
       if (d.type === 'ready') {
         revealLiveIframe();
       } else if (d.type === 'stats') {
@@ -584,9 +676,11 @@
       sendLiveCmd,
       destroy() {
         destroyed = true;
+        renderSeq += 1;
         unsub();
         clearSlideshow();
         clearLiveTimers();
+        clearStageImmediate();
         if (rotationTimer) clearInterval(rotationTimer);
         window.removeEventListener('message', onMessage);
         window.removeEventListener('pointermove', onPointerMove);

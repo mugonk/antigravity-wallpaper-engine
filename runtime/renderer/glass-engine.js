@@ -164,6 +164,9 @@
     let lastSidebarReconcileAt = 0;
     let lastFullScanAt = 0;
     let lastDetectedDark = null;
+    let lastAppliedCss = '';
+    let lastAppliedActive = null;
+    let hasScannedOnce = false;
     let themeApplyTimer = null;
     let destroyed = false;
 
@@ -2145,11 +2148,22 @@
       }
 
       const nextCss = rules.join('\n');
+      const cssChanged = nextCss !== lastAppliedCss;
+      const activeChanged = active !== lastAppliedActive;
+      lastAppliedCss = nextCss;
+      lastAppliedActive = active;
       if (styleEl.textContent !== nextCss) {
         styleEl.textContent = nextCss;
       }
-      if (active) scheduleScan(50);
-      else clearDomMarks(false);
+      if (active) {
+        if (!hasScannedOnce || cssChanged || activeChanged) {
+          hasScannedOnce = true;
+          scheduleScan(50);
+        }
+      } else {
+        hasScannedOnce = false;
+        clearDomMarks(false);
+      }
     }
 
     const unsub = store.subscribe((topic) => {

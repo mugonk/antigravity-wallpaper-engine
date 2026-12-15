@@ -358,6 +358,16 @@ window.__wp = {
       webFps: isWeb ? Math.round(inst.stats.fps || 0) : null,
     };
   },
+  destroy() {
+    if (window.__agyWpDestroyed) return;
+    window.__agyWpDestroyed = true;
+    loadGeneration++;
+    loadSettled = false;
+    disarmLoadWatchdog();
+    clearFallback();
+    try { clearInterval(statsTicker); } catch {}
+    try { inst.destroy({ releasePkgCache: true }); } catch {}
+  },
 };
 
 // 遮挡桥（lib/webwallgl/occlusion-bridge.js，由宿主注入 index.html）的唯一入口：
@@ -372,11 +382,7 @@ window.__weSetOcclusion = (payload) => {
 
 document.addEventListener("contextmenu", (e) => e.preventDefault());
 window.addEventListener("pagehide", () => {
-  loadGeneration++;
-  loadSettled = false;
-  disarmLoadWatchdog();
-  clearFallback();
-  inst.destroy();
+  window.__wp.destroy();
 });
 
 // ── Cross-origin postMessage RPC & telemetry bridge for Antigravity Hub ──
@@ -419,6 +425,7 @@ window.addEventListener("message", (ev) => {
 
 let readyNotifiedGen = -1;
 const statsTicker = setInterval(() => {
+  if (window.__agyWpDestroyed) return;
   const s = inst.stats || {};
   const st = window.__wp.getState();
   const isReady = Boolean(

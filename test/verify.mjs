@@ -543,7 +543,7 @@ try {
       'wallpaper-layer must guard <html> class mutations instead of calling classList.toggle unconditionally'
     );
 
-    const { spawnSync } = await import('node:child_process');
+    const { spawn, spawnSync } = await import('node:child_process');
     const { pathToFileURL } = await import('node:url');
     const chromeCandidates = [
       'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
@@ -560,7 +560,7 @@ try {
 <div id="root">boot</div>
 <script>
 window.electronNative = {};
-window.__AGY_WE_CONFIG__ = { apiBase: 'http://127.0.0.1:1', version: '1.2.2', buildStamp: 'verify-11' };
+window.__AGY_WE_CONFIG__ = { apiBase: 'http://127.0.0.1:1', version: '1.2.3', buildStamp: 'verify-11' };
 window.fetch = async (url) => {
   const u = String(url);
   let data = { ok: true };
@@ -600,7 +600,7 @@ setTimeout(() => { document.getElementById('root').textContent = 'BOOT_RESPONSIV
       assert.equal(p.values.headerGlass, false, `preset ${p.id} must default headerGlass=false`);
     }
 
-    const { spawnSync } = await import('node:child_process');
+    const { spawn, spawnSync } = await import('node:child_process');
     const { pathToFileURL } = await import('node:url');
     const chromeCandidates = [
       'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
@@ -641,7 +641,7 @@ body { margin: 0; background: #0d1117; color: #f8fafc; font-family: sans-serif; 
 <pre id="out"></pre>
 <script>
 window.electronNative = {};
-window.__AGY_WE_CONFIG__ = { apiBase: 'http://127.0.0.1:1', version: '1.2.2', buildStamp: 'verify-12' };
+window.__AGY_WE_CONFIG__ = { apiBase: 'http://127.0.0.1:1', version: '1.2.3', buildStamp: 'verify-12' };
 window.fetch = async (url) => {
   const u = String(url);
   let data = { ok: true };
@@ -711,6 +711,168 @@ setTimeout(() => {
     assert.equal(parsed.settingsNavInnerShell, 'transparent');
     assert.equal(parsed.settingsNavInnerBg, 'rgba(0, 0, 0, 0)');
     assert.equal(parsed.dlgAnim, 'none');
+  });
+
+  await runTest('13. Rapid consecutive wallpaper switching does not stack iframes, race state, or freeze', async () => {
+    const wpSrc = fs.readFileSync(path.join(ROOT, 'runtime', 'renderer', 'wallpaper-layer.js'), 'utf8');
+    const rendererJs = fs.readFileSync(path.join(ROOT, 'server', 'webwallgl', 'renderer.js'), 'utf8');
+    assert.ok(wpSrc.includes('teardownMediaEl'), 'wallpaper-layer must synchronously tear down outgoing iframes/videos');
+    assert.ok(rendererJs.includes('releasePkgCache: true'), 'webwallgl renderer must release pkg cache on destroy');
+
+    const { spawn, spawnSync } = await import('node:child_process');
+    const { pathToFileURL } = await import('node:url');
+    const chromeCandidates = [
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    ];
+    const chromeExe = chromeCandidates.find((p) => fs.existsSync(p));
+    assert.ok(chromeExe, 'Chromium/Edge must be available for Test 13');
+
+    const bundleUrl = pathToFileURL(path.join(ROOT, 'runtime', 'renderer.bundle.js')).href;
+    const htmlPath = path.join(tmpRoot, 'verify-rapid-switch.html');
+    fs.writeFileSync(htmlPath, `<!doctype html>
+<html class="dark"><head><meta charset="utf-8"></head><body>
+<div id="root"><main style="width:1280px;height:720px;background:#111">rapid switch test</main></div>
+<pre id="out"></pre>
+<script>
+const errs = [];
+window.addEventListener('error', (e) => errs.push(String(e.message || e)));
+window.addEventListener('unhandledrejection', (e) => errs.push(String(e.reason || e)));
+window.electronNative = {};
+window.__AGY_WE_CONFIG__ = { apiBase: '${srv.apiBase}', version: '1.2.3', buildStamp: 'verify-13' };
+
+const synthWallpapers = [
+  { id: 'sc-1', token: 't-sc-1', title: 'Scene 1', type: 'scene', mediaUrl: '/wallpaper-engine/media/t-sc-1', previewUrl: '', sceneBaseUrl: '/wallpaper-engine/scene-files/t-sc-1' },
+  { id: 'web-2', token: 't-web-2', title: 'Web 2', type: 'web', mediaUrl: '/wallpaper-engine/media/t-web-2', webEntryUrl: '/wallpaper-engine/scene-files/t-web-2/index.html', previewUrl: '' },
+  { id: 'vid-3', token: 't-vid-3', title: 'Video 3', type: 'video', mediaUrl: '/wallpaper-engine/media/t-vid-3', previewUrl: '' },
+  { id: 'sc-4', token: 't-sc-4', title: 'Scene 4', type: 'scene', mediaUrl: '/wallpaper-engine/media/t-sc-4', previewUrl: '' },
+  { id: 'web-5', token: 't-web-5', title: 'Web 5', type: 'web', mediaUrl: '/wallpaper-engine/media/t-web-5', webEntryUrl: '/wallpaper-engine/scene-files/t-web-5/index.html', previewUrl: '' },
+  { id: 'sc-6', token: 't-sc-6', title: 'Scene 6', type: 'scene', mediaUrl: '/wallpaper-engine/media/t-sc-6', previewUrl: '' },
+  { id: 'vid-7', token: 't-vid-7', title: 'Video 7', type: 'video', mediaUrl: '/wallpaper-engine/media/t-vid-7', previewUrl: '' },
+  { id: 'sc-8', token: 't-sc-8', title: 'Scene 8', type: 'scene', mediaUrl: '/wallpaper-engine/media/t-sc-8', previewUrl: '' },
+];
+
+let persistedSettings = { enabled: true, wallpaperId: 'sc-1', sceneLive: true, switchTransition: 'fade' };
+let postCount = 0;
+window.fetch = async (url, opts) => {
+  const u = String(url);
+  let data = { ok: true };
+  if (u.includes('/settings') && opts && opts.method === 'POST') {
+    const idx = ++postCount;
+    const body = JSON.parse(opts.body || '{}');
+    // Intentionally invert network latency so earlier POSTs resolve AFTER later ones
+    const delay = idx === 1 ? 180 : 15;
+    await new Promise((r) => setTimeout(r, delay));
+    persistedSettings = { ...persistedSettings, ...body };
+    data = { ok: true, settings: { ...persistedSettings } };
+  } else if (u.includes('/settings')) {
+    data = { ok: true, settings: { ...persistedSettings } };
+  } else if (u.includes('/inventory')) {
+    data = { ok: true, total: synthWallpapers.length, playlists: [], wallpapers: synthWallpapers, webwallglAvailable: true, sceneMediaBase: '${srv.apiBase}/wallpaper-engine/scene-files' };
+  } else if (u.includes('/presets')) {
+    data = { ok: true, presets: [] };
+  } else if (u.includes('/update/status')) {
+    data = { ok: true, update: { status: 'idle', hasUpdate: false } };
+  } else if (u.includes('/system-fonts')) {
+    data = { ok: true, families: [], builtin: [], builtinMono: [] };
+  } else if (u.includes('/telemetry/conversation')) {
+    data = { ok: true, metrics: { found: false } };
+  } else if (u.includes('/telemetry/dashboard')) {
+    data = { ok: true, scannedConversations: 0, totals: { all: {} } };
+  }
+  return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => data, text: async () => JSON.stringify(data) };
+};
+
+let maxStageChildren = 0;
+let maxIframes = 0;
+setTimeout(() => {
+  const st = window.__AGY_WE__ && window.__AGY_WE__.store;
+  const stage = document.getElementById('agy-we-stage');
+  const obs = new MutationObserver(() => {
+    if (!stage) return;
+    maxStageChildren = Math.max(maxStageChildren, stage.children.length);
+    maxIframes = Math.max(maxIframes, stage.querySelectorAll('iframe').length);
+  });
+  if (stage) obs.observe(stage, { childList: true });
+
+  // Switch rapidly across 8 wallpapers (every 25ms)
+  synthWallpapers.forEach((w, idx) => {
+    setTimeout(() => {
+      st.updateSettings({ enabled: true, wallpaperId: w.id }, true);
+    }, idx * 25);
+  });
+
+  // Also test slower 160ms consecutive Scene switches that actually mount iframes
+  setTimeout(() => {
+    st.updateSettings({ enabled: true, wallpaperId: 'sc-4' }, true);
+  }, 420);
+  setTimeout(() => {
+    st.updateSettings({ enabled: true, wallpaperId: 'sc-8' }, true);
+  }, 600);
+
+  setTimeout(() => {
+    obs.disconnect();
+    const curWpId = st.getSettings().wallpaperId;
+    const iframeCount = stage ? stage.querySelectorAll('iframe').length : -1;
+    const stageChildCount = stage ? stage.children.length : -1;
+    window.__AGY_WE__.destroy();
+    document.getElementById('out').textContent = JSON.stringify({
+      alive: true,
+      errs,
+      curWpId,
+      iframeCount,
+      stageChildCount,
+      maxStageChildren,
+      maxIframes,
+      stageAfterDestroy: Boolean(document.getElementById('agy-we-bg-layer')),
+    });
+  }, 980);
+}, 140);
+</script>
+<script src="${bundleUrl}"></script>
+</body></html>`, 'utf8');
+
+    const profDir = path.join(tmpRoot, 'chrome-prof-13');
+    const res = await new Promise((resolvePromise, rejectPromise) => {
+      const child = spawn(chromeExe, [
+        '--headless=new',
+        '--no-sandbox',
+        '--disable-gpu',
+        `--user-data-dir=${profDir}`,
+        '--virtual-time-budget=2200',
+        '--dump-dom',
+        pathToFileURL(htmlPath).href,
+      ], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
+      child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch {}
+        rejectPromise(new Error('Test 13 Chromium timed out'));
+      }, 15000);
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        rejectPromise(err);
+      });
+      child.on('exit', (code) => {
+        clearTimeout(timer);
+        resolvePromise({ status: code, stdout, stderr });
+      });
+    });
+    assert.equal(res.status, 0, `Test 13 Chromium failed (status=${res.status})`);
+    const m = /<pre id="out">([\s\S]*?)<\/pre>/.exec(res.stdout || '');
+    assert.ok(m, 'Test 13 output element missing');
+    const parsed = JSON.parse(m[1]);
+    assert.equal(parsed.alive, true);
+    assert.deepEqual(parsed.errs, []);
+    assert.equal(parsed.curWpId, 'sc-8', 'final wallpaperId must settle on sc-8 even when earlier POST resolves slower');
+    assert.ok(parsed.maxIframes <= 1, `at most 1 live WebWallGL iframe may exist at once (got maxIframes=${parsed.maxIframes})`);
+    assert.ok(parsed.maxStageChildren <= 1, `heavy scene/web/video transitions must never stack in #agy-we-stage (got ${parsed.maxStageChildren})`);
+    assert.equal(parsed.iframeCount, 1, 'final settled scene wallpaper should mount cleanly');
+    assert.equal(parsed.stageAfterDestroy, false, 'destroy() must remove background layer cleanly');
   });
 
   console.log(`\n[verify] ALL ${passed} TESTS PASSED!`);

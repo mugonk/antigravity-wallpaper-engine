@@ -1247,13 +1247,20 @@
     attachOverlayWatch();
     setTimeout(attachOverlayWatch, 800);
 
+    let lastSubscribedStatsEnabled = null;
     const unsub = store.subscribe((topic) => {
       if (topic === 'settings' || topic === 'inventory' || topic === 'fonts' || topic === 'all') {
+        const s = store.getSettings();
+        const enabledNow = s.composerStatsEnabled !== false;
+        const enabledChanged = lastSubscribedStatsEnabled !== enabledNow;
+        lastSubscribedStatsEnabled = enabledNow;
         applyTheme(true);
-        if (store.getSettings().composerStatsEnabled === false) {
+        if (!enabledNow) {
           renderBar();
         } else {
-          refreshMetrics(false);
+          if (topic === 'all' || enabledChanged) {
+            refreshMetrics(false);
+          }
           renderBar();
         }
       }
