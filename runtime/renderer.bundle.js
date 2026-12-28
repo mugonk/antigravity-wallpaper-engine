@@ -140,7 +140,7 @@
     let updateState = {
       status: 'idle',
       repo: 'mugonk/antigravity-wallpaper-engine',
-      currentVersion: (config && config.version) || '1.2.3',
+      currentVersion: (config && config.version) || '1.2.4',
       latestVersion: '',
       hasUpdate: false,
       releaseTitle: '',
@@ -9260,7 +9260,7 @@
         <div class="agy-we-ext-card">
           <div class="agy-we-ext-card-hdr">
             <span class="agy-we-ext-card-title">版本与 GitHub 在线热更新</span>
-            <span class="agy-we-pill-val">v${escHtml(upd.currentVersion || '1.2.3')}</span>
+            <span class="agy-we-pill-val">v${escHtml(upd.currentVersion || '1.2.4')}</span>
           </div>
           <div class="agy-we-hint">自动检测 GitHub Releases 新版本，支持 SHA-256 校验、原子覆盖、自动回滚与免重启热重载（完整保留用户配置与自定义壁纸）。</div>
           ${switchRow('启动时自动检测新版本', 'autoCheckUpdate', s.autoCheckUpdate !== false)}
@@ -10959,7 +10959,7 @@
     });
 
     const api = {
-      version: cfg.version || '1.2.3',
+      version: cfg.version || '1.2.4',
       buildStamp: cfg.buildStamp || '',
       apiBase: cfg.apiBase,
       store,

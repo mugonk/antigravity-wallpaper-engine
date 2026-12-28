@@ -135,7 +135,7 @@
     let updateState = {
       status: 'idle',
       repo: 'mugonk/antigravity-wallpaper-engine',
-      currentVersion: (config && config.version) || '1.2.3',
+      currentVersion: (config && config.version) || '1.2.4',
       latestVersion: '',
       hasUpdate: false,
       releaseTitle: '',

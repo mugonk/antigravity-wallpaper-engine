@@ -22,12 +22,23 @@ const VERSION_FILE = path.join(AGY_DIR, 'version');
 const HEARTBEAT_PATH = path.join(PLUGIN_ROOT, 'runtime', '.heartbeat.json');
 const BUNDLE_PATH = path.join(PLUGIN_ROOT, 'runtime', 'renderer.bundle.js');
 const WEBWALLGL_PATH = path.join(PLUGIN_ROOT, 'node_modules', 'webwallgl', 'webwallgl.global.min.js');
+const GUARD_LOG_PATH = path.join(os.homedir(), '.antigravity-wallpaper-engine', 'guard.log');
 
 function readJson(p, fallback) {
   try {
     return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : fallback;
   } catch {
     return fallback;
+  }
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
   }
 }
 
@@ -45,6 +56,7 @@ const installedVersion = fs.existsSync(VERSION_FILE) ? fs.readFileSync(VERSION_F
 const asar = checkAsarStatus();
 const installedAppVersion = asar.appVersion || '';
 const heartbeat = readJson(HEARTBEAT_PATH, null);
+const heartbeatPidAlive = Boolean(heartbeat && isPidAlive(Number(heartbeat.pid)));
 const cfg = readConfig();
 const settings = cfg.settings || {};
 
@@ -63,9 +75,13 @@ console.log(JSON.stringify({
   asar,
   webwallglInstalled: fs.existsSync(WEBWALLGL_PATH),
   rendererBundleBuilt: fs.existsSync(BUNDLE_PATH),
+  smartLauncherExists: fs.existsSync(path.join(PLUGIN_ROOT, 'scripts', 'launch-antigravity.vbs')),
+  shortcutSyncExists: fs.existsSync(path.join(PLUGIN_ROOT, 'scripts', 'sync-shortcuts.ps1')),
   logonGuardTaskRegistered: checkScheduledTask(),
+  guardLogExists: fs.existsSync(GUARD_LOG_PATH),
   heartbeat,
-  activeOnCurrentVersion: Boolean(asar.wePatched && versionMatched),
+  heartbeatPidAlive,
+  activeOnCurrentVersion: Boolean(asar.wePatched && versionMatched && heartbeatPidAlive),
   config: {
     path: getConfigPath(),
     enabled: Boolean(settings.enabled),

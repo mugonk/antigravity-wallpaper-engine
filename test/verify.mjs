@@ -560,7 +560,7 @@ try {
 <div id="root">boot</div>
 <script>
 window.electronNative = {};
-window.__AGY_WE_CONFIG__ = { apiBase: 'http://127.0.0.1:1', version: '1.2.3', buildStamp: 'verify-11' };
+window.__AGY_WE_CONFIG__ = { apiBase: 'http://127.0.0.1:1', version: '1.2.4', buildStamp: 'verify-11' };
 window.fetch = async (url) => {
   const u = String(url);
   let data = { ok: true };
@@ -641,7 +641,7 @@ body { margin: 0; background: #0d1117; color: #f8fafc; font-family: sans-serif; 
 <pre id="out"></pre>
 <script>
 window.electronNative = {};
-window.__AGY_WE_CONFIG__ = { apiBase: 'http://127.0.0.1:1', version: '1.2.3', buildStamp: 'verify-12' };
+window.__AGY_WE_CONFIG__ = { apiBase: 'http://127.0.0.1:1', version: '1.2.4', buildStamp: 'verify-12' };
 window.fetch = async (url) => {
   const u = String(url);
   let data = { ok: true };
@@ -741,7 +741,7 @@ const errs = [];
 window.addEventListener('error', (e) => errs.push(String(e.message || e)));
 window.addEventListener('unhandledrejection', (e) => errs.push(String(e.reason || e)));
 window.electronNative = {};
-window.__AGY_WE_CONFIG__ = { apiBase: '${srv.apiBase}', version: '1.2.3', buildStamp: 'verify-13' };
+window.__AGY_WE_CONFIG__ = { apiBase: '${srv.apiBase}', version: '1.2.4', buildStamp: 'verify-13' };
 
 const synthWallpapers = [
   { id: 'sc-1', token: 't-sc-1', title: 'Scene 1', type: 'scene', mediaUrl: '/wallpaper-engine/media/t-sc-1', previewUrl: '', sceneBaseUrl: '/wallpaper-engine/scene-files/t-sc-1' },
@@ -873,6 +873,44 @@ setTimeout(() => {
     assert.ok(parsed.maxStageChildren <= 1, `heavy scene/web/video transitions must never stack in #agy-we-stage (got ${parsed.maxStageChildren})`);
     assert.equal(parsed.iframeCount, 1, 'final settled scene wallpaper should mount cleanly');
     assert.equal(parsed.stageAfterDestroy, false, 'destroy() must remove background layer cleanly');
+  });
+
+  await runTest('14. Standalone shortcut sync & hardened update survival guard scripts parse and wire cleanly', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const jsTargets = [
+      path.join(ROOT, 'runtime', 'hook.cjs'),
+      path.join(ROOT, 'scripts', 'post-update-guard.mjs'),
+      path.join(ROOT, 'scripts', 'session-guard.mjs'),
+      path.join(ROOT, 'scripts', 'status.mjs'),
+    ];
+    for (const file of jsTargets) {
+      assert.ok(fs.existsSync(file), `missing guard script: ${file}`);
+      execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' });
+    }
+
+    const hookSrc = fs.readFileSync(path.join(ROOT, 'runtime', 'hook.cjs'), 'utf8');
+    assert.ok(hookSrc.includes('before-quit-for-update'), 'hook.cjs must listen to autoUpdater before-quit-for-update');
+    assert.ok(hookSrc.includes("'will-quit'"), 'hook.cjs must also hook will-quit');
+    assert.ok(hookSrc.includes('hasUpdateArtifacts'), 'hook.cjs must detect installer.exe and pending update artifacts');
+
+    const guardSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'post-update-guard.mjs'), 'utf8');
+    assert.ok(guardSrc.includes('guard.log'), 'post-update-guard must record diagnostic log');
+    assert.ok(guardSrc.includes('WE_SYNC'), 'post-update-guard must sync shortcuts via plugin-owned sync-shortcuts.ps1');
+    assert.ok(guardSrc.includes('au_.exe'), 'post-update-guard must recognize NSIS child installer processes');
+    assert.ok(guardSrc.includes('waitForAgyExit'), 'post-update-guard must wait for Antigravity.exe exit before retrying patch');
+
+    const sessionSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'session-guard.mjs'), 'utf8');
+    assert.ok(sessionSrc.includes('patchAsar('), 'session-guard must attempt proactive auto-heal');
+    assert.ok(sessionSrc.includes('sync-shortcuts.ps1'), 'session-guard must resync shortcuts on auto-heal');
+
+    const syncPs1 = path.join(ROOT, 'scripts', 'sync-shortcuts.ps1');
+    assert.ok(fs.existsSync(syncPs1), 'standalone scripts/sync-shortcuts.ps1 must exist');
+    const syncSrc = fs.readFileSync(syncPs1, 'utf8');
+    assert.ok(syncSrc.includes('launch-antigravity.vbs'), 'sync-shortcuts.ps1 must point shortcuts to launch-antigravity.vbs');
+    assert.ok(syncSrc.includes('-RestoreOriginal') || syncSrc.includes('$RestoreOriginal'), 'sync-shortcuts.ps1 must support -RestoreOriginal');
+
+    const vbsSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'launch-antigravity.vbs'), 'utf8');
+    assert.ok(vbsSrc.includes('nodejs\\node.exe'), 'launch-antigravity.vbs must resolve system node.exe');
   });
 
   console.log(`\n[verify] ALL ${passed} TESTS PASSED!`);

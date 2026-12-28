@@ -49,7 +49,7 @@ function readPluginVersion() {
     const v = JSON.parse(raw).version;
     if (v) return String(v).trim();
   } catch {}
-  return '1.2.3';
+  return '1.2.4';
 }
 
 const heartbeatState = {
@@ -498,37 +498,72 @@ function resolveNodeBinary() {
 }
 
 let guardSpawned = false;
+function hasUpdateArtifacts() {
+  try {
+    const updaterBase = path.join(
+      process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+      'antigravity-updater'
+    );
+    const pendingDir = path.join(updaterBase, 'pending');
+    if (fs.existsSync(pendingDir) && fs.readdirSync(pendingDir).length > 0) {
+      return true;
+    }
+    if (fs.existsSync(updaterBase)) {
+      const entries = fs.readdirSync(updaterBase);
+      if (entries.some((name) => /\.(?:exe|msi|nsis)$/i.test(name))) {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+function spawnPostUpdateGuard(reason, force = false) {
+  if (guardSpawned) return;
+  try {
+    if (!force && !hasUpdateArtifacts()) return;
+    if (!fs.existsSync(POST_UPDATE_SCRIPT)) return;
+    guardSpawned = true;
+    const runtime = resolveNodeBinary();
+    const childEnv = Object.assign({}, process.env);
+    if (runtime.isElectronFallback) {
+      childEnv.ELECTRON_RUN_AS_NODE = '1';
+      childEnv.AGY_GUARD_SELF_IS_ELECTRON = '1';
+    } else {
+      delete childEnv.ELECTRON_RUN_AS_NODE;
+      delete childEnv.AGY_GUARD_SELF_IS_ELECTRON;
+    }
+    const args = [POST_UPDATE_SCRIPT, '--reason', String(reason || 'quit')];
+    const child = spawn(runtime.execPath, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: childEnv,
+    });
+    child.unref();
+  } catch {}
+}
+
+try {
+  if (electron.autoUpdater && typeof electron.autoUpdater.on === 'function') {
+    electron.autoUpdater.on('before-quit-for-update', () => {
+      spawnPostUpdateGuard('update-event', true);
+    });
+  }
+} catch {}
+
 electron.app.on('before-quit', () => {
   if (serverChild) {
     try { serverChild.kill(); } catch {}
     serverChild = null;
   }
-  if (guardSpawned) return;
-  try {
-    const updaterDir = path.join(
-      process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
-      'antigravity-updater',
-      'pending'
-    );
-    const hasPendingUpdate = fs.existsSync(updaterDir) && fs.readdirSync(updaterDir).length > 0;
-    if (hasPendingUpdate && fs.existsSync(POST_UPDATE_SCRIPT)) {
-      guardSpawned = true;
-      const runtime = resolveNodeBinary();
-      const childEnv = Object.assign({}, process.env);
-      if (runtime.isElectronFallback) {
-        childEnv.ELECTRON_RUN_AS_NODE = '1';
-        childEnv.AGY_GUARD_SELF_IS_ELECTRON = '1';
-      } else {
-        delete childEnv.ELECTRON_RUN_AS_NODE;
-        delete childEnv.AGY_GUARD_SELF_IS_ELECTRON;
-      }
-      const child = spawn(runtime.execPath, [POST_UPDATE_SCRIPT], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-        env: childEnv,
-      });
-      child.unref();
-    }
-  } catch {}
+  spawnPostUpdateGuard('before-quit', false);
+});
+
+electron.app.on('will-quit', () => {
+  if (serverChild) {
+    try { serverChild.kill(); } catch {}
+    serverChild = null;
+  }
+  spawnPostUpdateGuard('will-quit', false);
 });

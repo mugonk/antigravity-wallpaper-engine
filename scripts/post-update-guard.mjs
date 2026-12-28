@@ -1,23 +1,30 @@
 #!/usr/bin/env node
 /**
  * Unified coexistence-safe post-update survival guard for Antigravity 2.0 plugins.
- * Spawned on Antigravity before-quit via system node.exe (never Antigravity.exe when
- * Node.js is available) so the NSIS installer neither kills this guard nor gets locked.
+ * Spawned on Antigravity before-quit-for-update / before-quit / will-quit via system
+ * node.exe (never Antigravity.exe when Node.js is available) so the NSIS installer
+ * neither kills this guard nor gets locked.
  *
  * Responsibilities:
- * 1. Acquires a cross-plugin lock file so zh-cn & wallpaper-engine guards never race.
- * 2. Watches app.asar for up to 3 minutes; exits early (~35s) if no update actually runs.
- * 3. Once the updater writes the new unpatched app.asar and stabilizes, re-applies all
- *    installed plugin hooks (zh-cn first for clean app.asar.bak, then wallpaper-engine)
- *    and re-syncs smart shortcuts.
- * 4. If the updater already launched the brand-new unpatched Antigravity.exe before hooks
- *    could be loaded, restarts Antigravity.exe cleanly once so both plugins take effect.
+ * 1. Acquires a cross-plugin lock file so sibling guards never race.
+ * 2. Watches app.asar for up to 5 minutes; writes diagnostic breadcrumbs to
+ *    ~/.antigravity-wallpaper-engine/guard.log for post-mortem traceability.
+ * 3. Once the installer finishes replacing app.asar and exits, re-applies all
+ *    installed plugin hooks (zh-cn first if present, then wallpaper-engine) and
+ *    re-syncs smart shortcuts using this plugin's own sync-shortcuts.ps1.
+ * 4. If the installer already launched an unpatched Antigravity.exe or held a
+ *    transient file lock, retries cleanly (up to 5 rounds) to stop Antigravity,
+ *    wait for process exit, patch + verify app.asar, sync shortcuts, and relaunch.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { readAsar } from './patch-asar.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const LOCAL_APP_DATA = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
 const AGY_DIR = path.join(LOCAL_APP_DATA, 'Programs', 'antigravity');
@@ -28,10 +35,18 @@ const PLUGINS_ROOT = path.join(os.homedir(), '.gemini', 'config', 'plugins');
 const ZH_DIR = path.join(PLUGINS_ROOT, 'antigravity-zh-cn');
 const WE_DIR = path.join(PLUGINS_ROOT, 'antigravity-wallpaper-engine');
 const ZH_PATCH = path.join(ZH_DIR, 'scripts', 'patch-asar.mjs');
-const WE_PATCH = path.join(WE_DIR, 'scripts', 'patch-asar.mjs');
+const WE_PATCH = fs.existsSync(path.join(__dirname, 'patch-asar.mjs'))
+  ? path.join(__dirname, 'patch-asar.mjs')
+  : path.join(WE_DIR, 'scripts', 'patch-asar.mjs');
+const WE_SYNC = fs.existsSync(path.join(__dirname, 'sync-shortcuts.ps1'))
+  ? path.join(__dirname, 'sync-shortcuts.ps1')
+  : path.join(WE_DIR, 'scripts', 'sync-shortcuts.ps1');
 const ZH_SYNC = path.join(ZH_DIR, 'scripts', 'sync-shortcuts.ps1');
 const ZH_HEARTBEAT = path.join(ZH_DIR, 'runtime', '.heartbeat.json');
 const WE_HEARTBEAT = path.join(WE_DIR, 'runtime', '.heartbeat.json');
+
+const LOG_DIR = path.join(os.homedir(), '.antigravity-wallpaper-engine');
+const LOG_PATH = path.join(LOG_DIR, 'guard.log');
 
 const ZH_MARKER = '/* AGY_ZH_CN_HOOK_V1 */';
 const WE_MARKER = '/* AGY_WE_HOOK_V1 */';
@@ -41,10 +56,31 @@ const SELF_IS_ELECTRON =
   process.env.AGY_GUARD_SELF_IS_ELECTRON === '1' ||
   path.basename(process.execPath || '').toLowerCase() === 'antigravity.exe';
 
+const ARGV = process.argv.slice(2);
+const reasonIdx = ARGV.indexOf('--reason');
+const TRIGGER_REASON = reasonIdx !== -1 && ARGV[reasonIdx + 1] ? ARGV[reasonIdx + 1] : 'quit';
+const IS_EXPLICIT_UPDATE = TRIGGER_REASON === 'update-event';
+
 const INTERVAL_MS = 1500;
-const IDLE_EXIT_MS = 35000;
-const MAX_WAIT_MS = 180000;
-const LOCK_TTL_MS = 240000;
+const IDLE_EXIT_MS = IS_EXPLICIT_UPDATE ? 300000 : 65000;
+const MAX_WAIT_MS = 300000;
+const LOCK_TTL_MS = 360000;
+
+function log(msg) {
+  try {
+    fs.mkdirSync(LOG_DIR, { recursive: true });
+    const line = `[${new Date().toISOString()}] [pid=${process.pid}] ${msg}\n`;
+    let existing = '';
+    try {
+      if (fs.existsSync(LOG_PATH)) {
+        existing = fs.readFileSync(LOG_PATH, 'utf8');
+      }
+    } catch {}
+    const lines = (existing + line).split(/\r?\n/).filter(Boolean);
+    const trimmed = lines.slice(-120).join('\n') + '\n';
+    fs.writeFileSync(LOG_PATH, trimmed, 'utf8');
+  } catch {}
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -64,7 +100,7 @@ function acquireLock() {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const fd = fs.openSync(LOCK_PATH, 'wx');
-      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, startedAt: Date.now() }), 'utf8');
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, startedAt: Date.now(), reason: TRIGGER_REASON }), 'utf8');
       fs.closeSync(fd);
       return true;
     } catch (err) {
@@ -138,9 +174,27 @@ function inspectHooks() {
   }
 }
 
+function isUpdaterProcessName(name) {
+  if (!name) return false;
+  if (
+    name === 'antigravity-x64.exe' ||
+    name === 'installer.exe' ||
+    name === 'elevate.exe' ||
+    name === 'au_.exe' ||
+    name === 'un_a.exe' ||
+    name === 'uninstall antigravity.exe'
+  ) {
+    return true;
+  }
+  if (name.includes('antigravity') && (name.includes('setup') || name.includes('install') || name.includes('update'))) {
+    return true;
+  }
+  return false;
+}
+
 function scanProcesses() {
   if (process.platform !== 'win32') {
-    return { updaterRunning: false, agyPids: [] };
+    return { updaterRunning: false, agyPids: [], scanOk: true };
   }
   try {
     const out = execFileSync('tasklist', ['/NH', '/FO', 'CSV'], {
@@ -158,18 +212,13 @@ function scanProcesses() {
       if (!name || pid === process.pid) continue;
       if (name === 'antigravity.exe' && Number.isInteger(pid) && pid > 0) {
         agyPids.push(pid);
-      } else if (
-        name === 'antigravity-x64.exe' ||
-        name === 'installer.exe' ||
-        name === 'elevate.exe' ||
-        (name.includes('antigravity') && name.includes('setup'))
-      ) {
+      } else if (isUpdaterProcessName(name)) {
         updaterRunning = true;
       }
     }
-    return { updaterRunning, agyPids };
+    return { updaterRunning, agyPids, scanOk: true };
   } catch {
-    return { updaterRunning: false, agyPids: [] };
+    return { updaterRunning: false, agyPids: [], scanOk: false };
   }
 }
 
@@ -190,7 +239,7 @@ function isRunningAgyLoadedHooks(agyPids, curAppVer, guardStartMs, hasZh, hasWe)
     if (!hb || !pidSet.has(Number(hb.pid))) return false;
     if (curAppVer && hb.appVersion && hb.appVersion !== curAppVer) return false;
     const ts = Date.parse(hb.startedAt || hb.updatedAt || '');
-    if (Number.isFinite(ts) && ts < guardStartMs - 15000) return false;
+    if (Number.isFinite(ts) && ts < guardStartMs - 10000) return false;
     return true;
   };
   if (hasZh && !checkOne(ZH_HEARTBEAT)) return false;
@@ -220,9 +269,11 @@ function runPatchScript(scriptPath) {
 }
 
 function syncShortcuts() {
-  if (process.platform !== 'win32' || !fs.existsSync(ZH_SYNC)) return;
+  if (process.platform !== 'win32') return;
+  const targetSync = fs.existsSync(WE_SYNC) ? WE_SYNC : (fs.existsSync(ZH_SYNC) ? ZH_SYNC : '');
+  if (!targetSync) return;
   try {
-    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ZH_SYNC], {
+    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', targetSync], {
       stdio: 'ignore',
       windowsHide: true,
       timeout: 15000,
@@ -232,14 +283,14 @@ function syncShortcuts() {
 
 async function waitAsarStable() {
   let prevSig = '';
-  for (let i = 0; i < 15; i += 1) {
+  for (let i = 0; i < 20; i += 1) {
     const sig = readAsarSig();
     const info = inspectHooks();
     if (sig && sig === prevSig && info.valid) {
       return info;
     }
     prevSig = sig;
-    await sleep(800);
+    await sleep(750);
   }
   return inspectHooks();
 }
@@ -252,27 +303,54 @@ function applyAllInstalledHooks(hasZh, hasWe) {
   return ok;
 }
 
-function restartAntigravityClean(hasZh, hasWe) {
+async function waitForAgyExit(maxWaitMs = 6000) {
+  let waited = 0;
+  while (waited < maxWaitMs) {
+    const procs = scanProcesses();
+    if (procs.scanOk && procs.agyPids.length === 0) return true;
+    await sleep(400);
+    waited += 400;
+  }
+  return false;
+}
+
+async function restartAntigravityClean(hasZh, hasWe) {
   if (SELF_IS_ELECTRON || process.platform !== 'win32') return false;
-  try {
-    execFileSync('taskkill', ['/IM', 'Antigravity.exe', '/F'], {
-      stdio: 'ignore',
-      windowsHide: true,
-      timeout: 8000,
-    });
-  } catch {}
-  return new Promise((resolve) => {
-    setTimeout(() => {
+  for (let round = 1; round <= 5; round += 1) {
+    log(`clean restart round ${round}: terminating unpatched Antigravity.exe`);
+    try {
+      execFileSync('taskkill', ['/IM', 'Antigravity.exe', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 8000,
+      });
+    } catch {}
+
+    await waitForAgyExit(6000);
+    await sleep(600);
+
+    applyAllInstalledHooks(hasZh, hasWe);
+    const verified = inspectHooks();
+    const okZh = !hasZh || verified.zhPatched;
+    const okWe = !hasWe || verified.wePatched;
+    log(`clean restart round ${round}: verified app=${verified.appVersion} we=${verified.wePatched} zh=${verified.zhPatched}`);
+
+    if (okZh && okWe) {
       try {
-        applyAllInstalledHooks(hasZh, hasWe);
         if (fs.existsSync(AGY_EXE)) {
           const child = spawn(AGY_EXE, [], { detached: true, stdio: 'ignore' });
           child.unref();
+          log(`relaunched Antigravity.exe cleanly`);
         }
-      } catch {}
-      resolve(true);
-    }, 1400);
-  });
+      } catch (err) {
+        log(`relaunch error: ${err?.message || err}`);
+      }
+      return true;
+    }
+    await sleep(1000);
+  }
+  log('clean restart exhausted retries without verifying hooks');
+  return false;
 }
 
 async function run() {
@@ -286,10 +364,12 @@ async function run() {
 
   const initialInfo = inspectHooks();
   const initialSig = readAsarSig();
-  let sawUpdateActivity = false;
+  let sawUpdateActivity = IS_EXPLICIT_UPDATE;
 
-  await sleep(2500);
-  let elapsed = 2500;
+  log(`started reason=${TRIGGER_REASON} node=${process.execPath} hasWe=${hasWe} hasZh=${hasZh} initialVer=${initialInfo.appVersion} sig=${initialSig}`);
+
+  await sleep(2000);
+  let elapsed = 2000;
 
   while (elapsed < MAX_WAIT_MS) {
     const procs = scanProcesses();
@@ -309,22 +389,30 @@ async function run() {
     const missingWe = hasWe && !info.wePatched;
 
     if (info.exists && info.valid && (missingZh || missingWe)) {
-      // Wait for installer to finish writing app.asar before modifying it
       if (procs.updaterRunning) {
         await sleep(INTERVAL_MS);
         elapsed += INTERVAL_MS;
         continue;
       }
 
+      log(`detected unpatched app.asar ver=${info.appVersion} missingWe=${missingWe} missingZh=${missingZh} agyPids=[${procs.agyPids.join(',')}]`);
       const stableInfo = await waitAsarStable();
-      applyAllInstalledHooks(hasZh, hasWe);
 
+      // Re-check installer did not resume while waiting for stability
+      if (scanProcesses().updaterRunning) {
+        await sleep(INTERVAL_MS);
+        elapsed += INTERVAL_MS;
+        continue;
+      }
+
+      applyAllInstalledHooks(hasZh, hasWe);
       const afterPatch = inspectHooks();
       const stillMissing =
         (hasZh && !afterPatch.zhPatched) || (hasWe && !afterPatch.wePatched);
+      log(`direct patch attempt done: ver=${afterPatch.appVersion} we=${afterPatch.wePatched} zh=${afterPatch.zhPatched} stillMissing=${stillMissing}`);
 
-      // Give a newly-launched Antigravity.exe a moment to write its heartbeat if it was already patched
-      await sleep(2500);
+      // Wait briefly to see whether installer launched Antigravity.exe and whether it loaded hooks
+      await sleep(3000);
       const postProcs = scanProcesses();
       if (postProcs.updaterRunning) {
         await sleep(INTERVAL_MS);
@@ -332,34 +420,41 @@ async function run() {
         continue;
       }
 
-      const needRestart =
-        stillMissing ||
-        (postProcs.agyPids.length > 0 &&
-          !isRunningAgyLoadedHooks(
-            postProcs.agyPids,
-            afterPatch.appVersion || stableInfo.appVersion,
-            guardStartMs,
-            hasZh,
-            hasWe
-          ));
+      const loadedOk = isRunningAgyLoadedHooks(
+        postProcs.agyPids,
+        afterPatch.appVersion || stableInfo.appVersion,
+        guardStartMs,
+        hasZh,
+        hasWe
+      );
+      const needRestart = stillMissing || (postProcs.agyPids.length > 0 && !loadedOk);
+      log(`post-check agyPids=[${postProcs.agyPids.join(',')}] loadedOk=${loadedOk} needRestart=${needRestart}`);
 
       if (needRestart && !SELF_IS_ELECTRON) {
         await restartAntigravityClean(hasZh, hasWe);
+      } else {
+        syncShortcuts();
       }
+      log('guard finished after update');
       return;
     }
 
     if (!sawUpdateActivity && elapsed >= IDLE_EXIT_MS) {
+      log(`idle exit after ${elapsed}ms without update activity`);
       return;
     }
 
     await sleep(INTERVAL_MS);
     elapsed += INTERVAL_MS;
   }
+
+  log(`timeout exit after ${MAX_WAIT_MS}ms`);
 }
 
 run()
-  .catch(() => {})
+  .catch((err) => {
+    log(`fatal error: ${err?.message || err}`);
+  })
   .finally(() => {
     releaseLock();
   });

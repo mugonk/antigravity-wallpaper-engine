@@ -5,13 +5,13 @@ setlocal
 set "SCRIPT_DIR=%~dp0"
 set "AGY_EXE=%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe"
 set "ZH_PATCH=%USERPROFILE%\.gemini\config\plugins\antigravity-zh-cn\scripts\patch-asar.mjs"
-set "ZH_SYNC=%USERPROFILE%\.gemini\config\plugins\antigravity-zh-cn\scripts\sync-shortcuts.ps1"
+set "WE_SYNC=%SCRIPT_DIR%sync-shortcuts.ps1"
 
 echo [1/4] 正在关闭运行中的 Antigravity 进程...
 taskkill /IM Antigravity.exe /F >nul 2>&1
 timeout /t 2 /nobreak >nul
 
-echo [2/4] 正在应用插件引导钩子（汉化 + 壁纸安全共存）...
+echo [2/4] 正在应用插件引导钩子（支持与汉化安全共存）...
 if exist "%ZH_PATCH%" (
     node "%ZH_PATCH%"
 )
@@ -23,8 +23,8 @@ if errorlevel 1 (
 )
 
 echo [3/4] 正在同步免更新丢失智能快捷方式...
-if exist "%ZH_SYNC%" (
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%ZH_SYNC%" >nul 2>&1
+if exist "%WE_SYNC%" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%WE_SYNC%" >nul 2>&1
 )
 
 echo [4/4] 正在重新启动 Antigravity...

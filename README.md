@@ -89,7 +89,8 @@
 <p align="center"><sub>点击任意图片可查看原尺寸大图；以上展示基于 Antigravity 2.0 + <code>presets/agy-wallpaper-preset.json</code> 冰透晶玻方案。</sub></p>
 
 > [!TIP]
-> **v1.2.3 更新守护与快速切壁纸稳定性修复 & v1.2.0–v1.2.2 核心亮点**
+> **v1.2.4 独立自愈快捷方式与全链路更新防掉加固 & v1.2.0–v1.2.3 核心亮点**
+> - **独立快捷方式接管与四道防掉守护加固（v1.2.4）**：新增壁纸插件独立的 `scripts/sync-shortcuts.ps1` 并加固 `launch-antigravity.vbs`（自动解析系统 `node.exe` 绝对路径，彻底解除对其他插件的依赖，卸载时自动恢复原图标）；`hook.cjs` 改为同时监听 `autoUpdater.before-quit-for-update`、`before-quit` 与 `will-quit` 并检测 `pending/` 与 `installer.exe` 全部更新产物；`post-update-guard.mjs` 延长守候至 5 分钟、补齐 NSIS 卸载/临时子进程识别、增加最多 5 轮防锁干净重启校验与 `~/.antigravity-wallpaper-engine/guard.log` 诊断日志；`session-guard.mjs` 升级为主动静默补回 `app.asar` 与快捷方式；`status.mjs` 新增心跳 PID 存活检测。
 > - **官方更新后防掉钩子守护加固 & 快速连切壁纸防卡死（v1.2.3）**：`before-quit` 更新守护改为优先使用系统 `node.exe` 启动，彻底避免被 NSIS 安装器或 `taskkill` 误杀；重写统一跨插件防竞态 `post-update-guard.mjs`（文件锁防冲突、等待 `app.asar` 写稳后一次性补齐汉化与壁纸双钩子、自动重同步智能快捷方式，并在安装器抢先拉起未注入进程时自动平滑重启一次）；同时重构壁纸切换管线——立即释放旧 WebWallGL iframe / 视频解码器、120ms 防抖与序列号取消、设置保存串行化与 UI 原地增量更新，并新增无头 Chromium 快速连续切壁纸回归测试。
 > - **零黑闪设置弹窗、`compact` 胶囊化与全预设清透顶栏（v1.2.2）**：清除 `compact` 上下文压缩条多余直角横条仅保留悬浮液态玻璃胶囊；全部内置预设统一 `headerGlass: false` 并清理顶栏角落黑块；消除打开设置与对话框时的首帧黑闪（移除缩放双模糊动画、首帧前同步透明化导航与内层包裹）。
 > - **彻底修复启动黑屏卡死问题（v1.2.1）**：修复无激活壁纸或首次启动时 `glass-engine` 触发 Chromium `DOMTokenList` 微任务死循环导致主界面黑屏无响应的严重问题；重构启动数据并行水合、全链路 `MutationObserver` 节流防重入、主进程延迟注入与 `app.whenReady()` 守护，并新增无头 Chromium 启动防卡死回归测试。
